@@ -1,7 +1,0 @@
-#!/bin/sh
-# Test stand-in for the lane agent: the watcher passes the lane slug (lanes.prompt = "{lane_slug}").
-# It answers in the ledger, which proves the request reached a running lane, then stays up like a lane does.
-fleet-ledger item "$1" first --status doing --verdict "reached by lane $1" >> "$HOME/stand-in.log" 2>&1
-# typed messages arrive on its terminal; each line is kept so the test can prove delivery
-while IFS= read -r line; do printf '%s\n' "$line" >> "$HOME/received-$1.txt"; done
-exec sleep infinity

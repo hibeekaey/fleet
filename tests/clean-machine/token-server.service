@@ -1,6 +1,0 @@
-[Unit]
-Description=Test OAuth token endpoint for fake service-account keys
-[Service]
-ExecStart=/usr/local/bin/token-server
-[Install]
-WantedBy=multi-user.target
