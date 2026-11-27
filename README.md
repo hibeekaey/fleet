@@ -23,12 +23,12 @@ People write requests into a shared ledger; one machine runs a long-running Clau
 ## Install
 
 ```sh
-cp fleet.example.toml fleet.toml   # fill it in
-./install.sh --config fleet.toml --check
-./install.sh --config fleet.toml
+cp fleet.example.toml fleet.toml   # set store.bucket and the [install] roles for this machine
+make install                       # checks fleet.toml and this machine, then installs
+make help                          # every other target: install-check, test, lint, ci, clean-machine
 ```
 
-Read [docs/ADOPTING.md](docs/ADOPTING.md) for the parts, prerequisites, config and first request.
+Read [docs/ADOPTING.md](docs/ADOPTING.md) for the parts, prerequisites, config, setup across machines, the coordinator hook and a first request.
 
 ## Across machines
 

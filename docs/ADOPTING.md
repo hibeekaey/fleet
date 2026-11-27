@@ -31,13 +31,14 @@ The fleet runs coding agents as long-lived **lanes** on one machine, fed by peop
 Run this on every machine, with that machine's roles in `install.roles`. One machine can hold all three: `roles = ["coordinator", "lanes", "map"]`. At least one machine has `lanes`, or requests are never picked up; each lane then runs on one machine only (see Across machines).
 
 ```sh
-cd fleet                                   # the fleet package folder
-cp fleet.example.toml fleet.toml           # fill in store.bucket and the [install] section
-./install.sh --config fleet.toml --check   # validate only; changes nothing
-./install.sh --config fleet.toml
+cd fleet                          # the fleet package folder
+cp fleet.example.toml fleet.toml  # fill in store.bucket and the [install] section
+make install                      # checks fleet.toml and this machine, then installs
 ```
 
-The installer reads and checks the whole config, the prerequisites it can check without changing anything and your Claude Code settings file, and lists each problem by name (exit 2). Then, in order: it turns on linger if a lane or map machine needs it (the one prerequisite it can only prove by doing), creates the cloud resources if asked, installs `tmux` and the tools, proves the tools can read the store with your config, and only then copies the config to `~/.config/fleet/fleet.toml` (mode 600), adds the coordinator hook and writes and starts the user services for the machine's roles. A step that fails stops the install (exit 1). On a lane machine it then checks that Claude Code is signed in; if not, everything is installed but it exits 4 and says to run `claude` and `/login`. Running it again reports `0 change(s)`. `--skip-cloud` leaves cloud resources alone; `--cloud-only` creates the cloud resources and installs the config, but no tools or services, and does not prove the store readable (the next full install does).
+`make install` stops with a message if `fleet.toml` is missing, and runs `make install-check` (which changes nothing) before it installs; pass `CONFIG=path` to use another file. `./install.sh --config fleet.toml` does the same install without `make`.
+
+The installer reads and checks the whole config, the prerequisites it can check without changing anything and your Claude Code settings file, and lists each problem by name (exit 2; `make install` stops there). Then, in order: it turns on linger if a lane or map machine needs it (the one prerequisite it can only prove by doing), creates the cloud resources if asked, installs `tmux` and the tools, proves the tools can read the store with your config, and only then copies the config to `~/.config/fleet/fleet.toml` (mode 600), adds the coordinator hook and writes and starts the user services for the machine's roles. A step that fails stops the install (exit 1). On a lane machine it then checks that Claude Code is signed in; if not, everything is installed but it exits 4 and says to run `claude` and `/login`. Running it again reports `0 change(s)`. `--skip-cloud` leaves cloud resources alone; `--cloud-only` creates the cloud resources and installs the config, but no tools or services, and does not prove the store readable (the next full install does).
 
 The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer says to add it to `PATH`, add it to your shell profile and open a new shell before the next step.
 
@@ -105,7 +106,7 @@ Worked example, one coordinator machine and one lane VM:
 | `store.credentials` | a key file, or empty for Application Default Credentials | empty on a cloud VM with an attached service account, or a key file |
 | `[install] roles` | `["coordinator", "map"]` | `["lanes"]` |
 | `[map]` | `bind = "0.0.0.0"` and a `token` if you open the map from another computer | not needed |
-| After `install.sh` | mark coordinator sessions (below) | `claude`, then `/login` as the account lanes should use; the install exits 4 until you do |
+| After `make install` | mark coordinator sessions (below) | `claude`, then `/login` as the account lanes should use; the install exits 4 until you do |
 
 Getting the key to the VM: best, attach the service account to the VM and leave `store.credentials` empty, so no key file exists; otherwise copy the key once from your own computer with a secure copy (for example `gcloud compute scp key.json vm:~/.config/fleet/key.json`, then `chmod 600` on the VM), never through the bucket, a repository or the package.
 

@@ -107,9 +107,9 @@ U "test ! -e ~/.local/share/uv && ls /tmp | grep -c '^tmp' | grep -qx 0" && pass
 U "test ! -e ~/.config/fleet/fleet.toml && test ! -e ~/.local/bin/uv && test ! -s /var/lib/gstub/calls.log" && pass "nothing installed or called" || fail "a bad config changed something"
 
 echo "== 2. first install"
-OUT=$(U "~/fleet-pkg/install.sh --config ~/fleet.toml" 2>&1); RC=$?
+OUT=$(U "cd ~/fleet-pkg && make install CONFIG=\$HOME/fleet.toml" 2>&1); RC=$?
 echo "$OUT" | sed 's/^/   | /'
-[ $RC = 0 ] && pass "install exit 0" || fail "install exit $RC"
+[ $RC = 0 ] && pass "make install exit 0" || fail "make install exit $RC"
 for w in "bucket gs://example-fleet-bucket created" "retention rule set" "service account fleet-agent@" "key for fleet-agent written" "fleet-map@example-project.iam.gserviceaccount.com given roles/storage.objectViewer" "tmux installed" "fleet tools installed" "coordinator hook added to" "linger on" "fleet-lane-watch started" "fleet-ledger-map started" "services running"; do
   echo "$OUT" | grep -qF "$w" && pass "first run: $w" || fail "first run missing: $w"
 done
@@ -130,6 +130,9 @@ HOOKCMD=$(U "python3 -c 'import json,os; s=json.load(open(os.path.expanduser(\"~
 case "$HOOKCMD" in */fleet-coord-hook) pass "coordinator hook registered in Claude Code settings" ;; *) fail "coordinator hook not registered ($HOOKCMD)" ;; esac
 U "echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD" | grep -q . && fail "unmarked session told to watch" || pass "unmarked session gets nothing from the hook"
 U "echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD --mark; echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD" | grep -q 'fleet-coord-watch.*Monitor' && pass "coordinator session told to keep fleet-coord-watch under Monitor" || fail "coordinator session not told"
+
+OUT=$(U "cd ~/fleet-pkg && make install CONFIG=\$HOME/no-such.toml" 2>&1); RC=$?
+[ $RC = 2 ] && echo "$OUT" | grep -qF "no config at /home/fleet/no-such.toml" && pass "make install names a missing config (exit 2)" || fail "make install with a missing config: exit $RC"
 
 echo "== 3. a test request reaches a lane"
 U "fleet-ledger request demo --name 'Demo request' --words 'clean machine test' && fleet-ledger place demo-lane --name 'Demo lane' --request demo --item 'first|the lane answered'" || fail "could not write the request"
@@ -153,7 +156,7 @@ U "fleet-ledger place demo-lane --name 'Demo lane' --request demo --item 'second
 GOT=""; for _ in $(seq 45); do U "grep -q 'New items in your ledger record.*second' ~/received-demo-lane.txt" 2>/dev/null && { GOT=1; break; }; sleep 2; done
 [ -n "$GOT" ] && pass "a new item reached the running lane" || fail "the new item never reached the lane"
 U "cp ~/fleet-pkg/fleet.example.toml ~/from-example.toml && sed -i 's/^bucket = \"\"/bucket = \"example-fleet-bucket\"/; s#^credentials = \"\" *\(\# service\)#credentials = \"~/.config/fleet/key.json\" \1#' ~/from-example.toml"
-OUT=$(U "~/fleet-pkg/install.sh --check --config ~/from-example.toml" 2>&1); RC=$?
+OUT=$(U "cd ~/fleet-pkg && make install-check CONFIG=\$HOME/from-example.toml" 2>&1); RC=$?
 [ $RC = 0 ] && pass "the shipped example passes --check once bucket and key are set" || { fail "the shipped example fails --check (exit $RC)"; echo "$OUT" | sed 's/^/   | /'; }
 
 echo "== 4. second install changes nothing"
@@ -294,7 +297,7 @@ credentials = "~/.config/fleet/key.json"
 roles = ["coordinator"]
 manage_cloud = false
 COORD
-OUT=$(C "~/fleet-pkg/install.sh --config ~/coord.toml" 2>&1); RC=$?; echo "$OUT" | tail -3 | sed 's/^/   | /'
+OUT=$(C "cd ~/fleet-pkg && make install CONFIG=\$HOME/coord.toml" 2>&1); RC=$?; echo "$OUT" | tail -3 | sed 's/^/   | /'
 [ $RC = 0 ] && pass "coordinator machine installs with roles = [coordinator] and the same bucket" || fail "coordinator machine install exit $RC"
 C "fleet-ledger request two --name 'Two machines' --words 'placed on the coordinator machine' && fleet-ledger place two-lane --name 'Two-machine lane' --request two --item 'first|the lane VM answered'" || fail "coordinator could not place the request"
 GOT=""; for _ in $(seq 60); do C "fleet-ledger lane two-lane" 2>/dev/null | grep -q '"verdict": "reached by lane two-lane"' && { GOT=1; break; }; sleep 2; done

@@ -1,7 +1,7 @@
 # A clean Ubuntu machine with systemd as PID 1, a login user with sudo, nothing fleet-related installed.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive container=docker
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd systemd-sysv dbus dbus-user-session libpam-systemd \
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends make systemd systemd-sysv dbus dbus-user-session libpam-systemd \
       sudo curl ca-certificates openssl python3 git && rm -rf /var/lib/apt/lists/* \
  && useradd -m -s /bin/bash fleet && echo 'fleet ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/fleet \
  && systemctl mask systemd-logind.service getty.target console-getty.service 2>/dev/null; systemctl unmask systemd-logind.service

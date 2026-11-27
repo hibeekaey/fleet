@@ -4,7 +4,20 @@ RUN = $(UV) run --quiet --group dev
 SHELL_SCRIPTS = install.sh tests/clean-machine/run.sh tests/clean-machine/stand-in-lane
 CHECK_DIR := $(shell mktemp -u /tmp/fleet-check.XXXXXX)
 
-.PHONY: test lint format format-check check clean-machine ci
+CONFIG ?= fleet.toml
+.DEFAULT_GOAL := help
+
+.PHONY: help install install-check test lint format format-check check clean-machine ci
+
+install: install-check ## check fleet.toml (or CONFIG=path), then install the fleet on this machine
+	./install.sh --config "$(CONFIG)"
+
+install-check: ## check the config and this machine's prerequisites; changes nothing
+	@test -f "$(CONFIG)" || { echo "make: no config at $(CONFIG); copy fleet.example.toml to $(CONFIG), fill it in, or pass CONFIG=path" >&2; exit 2; }
+	./install.sh --config "$(CONFIG)" --check
+
+help: ## list the targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/^([a-z-]+):.*## (.*)/  make \1\t\2/' | expand -t 24
 
 test: ## unit tests
 	$(RUN) pytest -q
