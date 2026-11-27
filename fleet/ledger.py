@@ -12,6 +12,7 @@
   item LANE TITLE --status todo|doing|done|blocked [--verdict V]   update an item
   ask LANE TEXT [--item TITLE]                message the coordinators from a lane; with --item the item is marked blocked
 Writes use compare-and-swap; nothing in the ledger is deleted by this tool."""
+
 import argparse
 import json
 import os
@@ -33,17 +34,41 @@ def slug(s):
 
 
 def parser():
-    a = argparse.ArgumentParser(prog="fleet-ledger", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a = argparse.ArgumentParser(
+        prog="fleet-ledger", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sp = a.add_subparsers(dest="c", required=True)
-    x = sp.add_parser("say"); x.add_argument("text"); x.add_argument("--reading", default="")
-    x = sp.add_parser("request"); x.add_argument("slug", type=slug); x.add_argument("--name", required=True); x.add_argument("--words", required=True)
-    x = sp.add_parser("place"); x.add_argument("lane", type=slug); x.add_argument("--name", required=True); x.add_argument("--request", required=True, type=slug); x.add_argument("--item", action="append", default=[])
-    x = sp.add_parser("send"); x.add_argument("lane", type=slug); x.add_argument("text")
-    x = sp.add_parser("set"); x.add_argument("lane", type=slug); x.add_argument("--state", choices=["queued", "running", "idle", "cleared"]); x.add_argument("--host")
+    x = sp.add_parser("say")
+    x.add_argument("text")
+    x.add_argument("--reading", default="")
+    x = sp.add_parser("request")
+    x.add_argument("slug", type=slug)
+    x.add_argument("--name", required=True)
+    x.add_argument("--words", required=True)
+    x = sp.add_parser("place")
+    x.add_argument("lane", type=slug)
+    x.add_argument("--name", required=True)
+    x.add_argument("--request", required=True, type=slug)
+    x.add_argument("--item", action="append", default=[])
+    x = sp.add_parser("send")
+    x.add_argument("lane", type=slug)
+    x.add_argument("text")
+    x = sp.add_parser("set")
+    x.add_argument("lane", type=slug)
+    x.add_argument("--state", choices=["queued", "running", "idle", "cleared"])
+    x.add_argument("--host")
     sp.add_parser("show")
-    x = sp.add_parser("lane"); x.add_argument("lane", type=slug)
-    x = sp.add_parser("item"); x.add_argument("lane", type=slug); x.add_argument("title"); x.add_argument("--status", required=True, choices=["todo", "doing", "done", "blocked"]); x.add_argument("--verdict", default="")
-    x = sp.add_parser("ask"); x.add_argument("lane", type=slug); x.add_argument("text"); x.add_argument("--item", default="")
+    x = sp.add_parser("lane")
+    x.add_argument("lane", type=slug)
+    x = sp.add_parser("item")
+    x.add_argument("lane", type=slug)
+    x.add_argument("title")
+    x.add_argument("--status", required=True, choices=["todo", "doing", "done", "blocked"])
+    x.add_argument("--verdict", default="")
+    x = sp.add_parser("ask")
+    x.add_argument("lane", type=slug)
+    x.add_argument("text")
+    x.add_argument("--item", default="")
     return a
 
 
@@ -54,7 +79,11 @@ def stamp():
 
 
 def who():
-    return os.environ.get("FLEET_COORDINATOR") or os.environ.get("CLAUDE_CODE_SESSION_ID", "")[:8] or "ssh-%d" % os.getppid()
+    return (
+        os.environ.get("FLEET_COORDINATOR")
+        or os.environ.get("CLAUDE_CODE_SESSION_ID", "")[:8]
+        or "ssh-%d" % os.getppid()
+    )
 
 
 def set_item(g_lane, title, status, verdict):
@@ -68,16 +97,25 @@ def set_item(g_lane, title, status, verdict):
             sys.exit("fleet-ledger: no item %r in lane %s" % (title, g_lane))
         c["last_active"] = now()
         return c
+
     return f
 
 
 def run(g, st):
     w = who()
     if g.c == "say":
-        st.write("messages/%s-%s.json" % (stamp(), w), {"at": now(), "coordinator": w, "words": g.text, "reading": g.reading}, 0)
+        st.write(
+            "messages/%s-%s.json" % (stamp(), w),
+            {"at": now(), "coordinator": w, "words": g.text, "reading": g.reading},
+            0,
+        )
     elif g.c == "request":
         try:
-            st.write("requests/%s.json" % g.slug, {"slug": g.slug, "name": g.name, "words": g.words, "lanes": [], "created": now(), "coordinator": w}, 0)
+            st.write(
+                "requests/%s.json" % g.slug,
+                {"slug": g.slug, "name": g.name, "words": g.words, "lanes": [], "created": now(), "coordinator": w},
+                0,
+            )
         except Conflict:
             sys.exit("fleet-ledger: request %s exists" % g.slug)
     elif g.c == "place":
@@ -95,15 +133,28 @@ def run(g, st):
             items.append({"title": title, "done_when": done_when, "status": "todo", "verdict": ""})
 
         def f(c):
-            c = c or {"slug": g.lane, "name": g.name, "request": g.request, "state": "queued", "items": [], "created": now(), "last_active": now(), "session": ""}
+            c = c or {
+                "slug": g.lane,
+                "name": g.name,
+                "request": g.request,
+                "state": "queued",
+                "items": [],
+                "created": now(),
+                "last_active": now(),
+                "session": "",
+            }
             have = {i["title"]: i for i in c["items"]}
             for i in items:
                 if i["title"] in have and have[i["title"]].get("request", c.get("request")) != g.request:
-                    sys.exit("fleet-ledger: lane %s already has an item titled %r from request %s; titles in a lane must be unique"
-                             % (g.lane, i["title"], have[i["title"]].get("request", c.get("request"))))
+                    sys.exit(
+                        "fleet-ledger: lane %s already has an item titled %r from request %s; titles in a lane must be unique"
+                        % (g.lane, i["title"], have[i["title"]].get("request", c.get("request")))
+                    )
                 if i["title"] in have and have[i["title"]].get("done_when", "") != i["done_when"]:
-                    sys.exit("fleet-ledger: lane %s already has an item titled %r with another done-when; titles in a lane must be unique"
-                             % (g.lane, i["title"]))
+                    sys.exit(
+                        "fleet-ledger: lane %s already has an item titled %r with another done-when; titles in a lane must be unique"
+                        % (g.lane, i["title"])
+                    )
             new = [dict(i) for i in items if i["title"] not in have]
             if g.request != c.get("request"):
                 c["requests"] = sorted(set(c.get("requests", [c.get("request")]) + [g.request]))
@@ -117,6 +168,7 @@ def run(g, st):
                 c["state"] = "queued"
             c["last_active"] = now()
             return c
+
         # The lane's owner is settled by compare-and-swap on the lane record, then the request is linked;
         # an interrupted place leaves an unlinked lane, and rerunning place completes it.
         lane = update(st, "lanes/%s.json" % g.lane, f, create=True)
@@ -126,14 +178,22 @@ def run(g, st):
         added = [i for i in lane["items"] if i.get("notify")]
         if added:
             text = "New items in your ledger record (fleet-ledger lane %s): %s" % (
-                g.lane, "; ".join("%s (done when: %s)" % (i["title"], i["done_when"]) if i["done_when"] else i["title"] for i in added))
+                g.lane,
+                "; ".join(
+                    "%s (done when: %s)" % (i["title"], i["done_when"]) if i["done_when"] else i["title"] for i in added
+                ),
+            )
             others = sorted({i["request"] for i in added if i.get("request")})
             for r in others:
                 try:
                     rq = req if r == g.request else st.read("requests/%s.json" % r)[0]
                 except NotFound:
                     rq = {}
-                text += " | These come from another request, %s: %s. Its words: %s" % (r, rq.get("name", r), rq.get("words", ""))
+                text += " | These come from another request, %s: %s. Its words: %s" % (
+                    r,
+                    rq.get("name", r),
+                    rq.get("words", ""),
+                )
             st.write("lanes/%s/inbox/%s-%s.json" % (g.lane, stamp(), w), {"at": now(), "from": w, "text": text}, 0)
             sent = {i["title"] for i in added}
 
@@ -142,9 +202,17 @@ def run(g, st):
                     if i["title"] in sent:
                         i.pop("notify", None)
                 return c
+
             update(st, "lanes/%s.json" % g.lane, unmark)
     elif g.c == "send":
-        if update(st, "lanes/%s.json" % g.lane, lambda c: dict(c, state="queued") if c.get("state") in ("idle", "cleared") else c) is None:
+        if (
+            update(
+                st,
+                "lanes/%s.json" % g.lane,
+                lambda c: dict(c, state="queued") if c.get("state") in ("idle", "cleared") else c,
+            )
+            is None
+        ):
             sys.exit("fleet-ledger: no lane %s" % g.lane)
         st.write("lanes/%s/inbox/%s-%s.json" % (g.lane, stamp(), w), {"at": now(), "from": w, "text": g.text}, 0)
     elif g.c == "set":
@@ -161,6 +229,7 @@ def run(g, st):
                 c["host"] = g.host  # empty releases the lane to whichever watcher claims it first
                 c["session"] = ""
             return c
+
         if update(st, "lanes/%s.json" % g.lane, f) is None:
             sys.exit("fleet-ledger: no lane %s" % g.lane)
     elif g.c == "lane":
@@ -179,7 +248,17 @@ def run(g, st):
                 sys.exit("fleet-ledger: no lane %s" % g.lane)
             if g.item not in {i["title"] for i in lane.get("items", [])}:
                 sys.exit("fleet-ledger: no item %r in lane %s" % (g.item, g.lane))
-        st.write("messages/%s-%s-lane.json" % (stamp(), g.lane), {"at": now(), "from_lane": g.lane, "item": g.item, "words": g.text, "kind": "blocked" if g.item else "question"}, 0)
+        st.write(
+            "messages/%s-%s-lane.json" % (stamp(), g.lane),
+            {
+                "at": now(),
+                "from_lane": g.lane,
+                "item": g.item,
+                "words": g.text,
+                "kind": "blocked" if g.item else "question",
+            },
+            0,
+        )
         if g.item:
             update(st, "lanes/%s.json" % g.lane, set_item(g.lane, g.item, "blocked", g.text))
     else:
@@ -187,7 +266,16 @@ def run(g, st):
             for name in st.list(p + "/"):
                 if name.endswith(".json"):
                     d = st.read(name)[0]
-                    print(p[:-1], d.get("slug"), "|", d.get("name"), "|", d.get("state", ""), "|", len(d.get("items", d.get("lanes", []))))
+                    print(
+                        p[:-1],
+                        d.get("slug"),
+                        "|",
+                        d.get("name"),
+                        "|",
+                        d.get("state", ""),
+                        "|",
+                        len(d.get("items", d.get("lanes", []))),
+                    )
 
 
 def main(argv=None):

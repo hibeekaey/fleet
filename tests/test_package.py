@@ -5,7 +5,6 @@ import tomllib
 from types import SimpleNamespace
 
 import pytest
-
 from conftest import SRC, popen, run
 
 
@@ -25,10 +24,18 @@ def test_tools_accept_the_install_section(env):
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.parametrize("line,key", [("idle_days = 'three'", "lanes.idle_days"), ("poll_seconds = true", "lanes.poll_seconds"),
-                                      ("home = 5", "lanes.home"), ("stall_minutes = '30'", "lanes.stall_minutes")])
+@pytest.mark.parametrize(
+    "line,key",
+    [
+        ("idle_days = 'three'", "lanes.idle_days"),
+        ("poll_seconds = true", "lanes.poll_seconds"),
+        ("home = 5", "lanes.home"),
+        ("stall_minutes = '30'", "lanes.stall_minutes"),
+    ],
+)
 def test_wrong_type_names_the_key(tmp_path, monkeypatch, line, key):
     from fleet import config
+
     p = tmp_path / "fleet.toml"
     p.write_text("[store]\nbucket = 'b'\n[lanes]\n%s\n" % line)
     monkeypatch.setenv("FLEET_CONFIG", str(p))
@@ -39,6 +46,7 @@ def test_wrong_type_names_the_key(tmp_path, monkeypatch, line, key):
 
 def test_whole_numbers_are_fine_for_number_keys(tmp_path, monkeypatch):
     from fleet import config
+
     p = tmp_path / "fleet.toml"
     p.write_text("[store]\nbucket = 'b'\n[lanes]\nidle_days = 3\nstall_minutes = 45\n")
     monkeypatch.setenv("FLEET_CONFIG", str(p))
@@ -49,13 +57,22 @@ def test_whole_numbers_are_fine_for_number_keys(tmp_path, monkeypatch):
 def test_example_carries_every_install_key():
     ex = tomllib.load(open(os.path.join(SRC, "fleet.example.toml"), "rb"))
     inst = ex.get("install", {})
-    for k in ("roles", "manage_cloud", "project", "location", "service_account", "map_service_account", "retention_days"):
+    for k in (
+        "roles",
+        "manage_cloud",
+        "project",
+        "location",
+        "service_account",
+        "map_service_account",
+        "retention_days",
+    ):
         assert k in inst, k
     assert "lanes" in inst["roles"], "a copied example must start lanes"
 
 
 def test_example_loads_as_is_once_a_bucket_is_set(tmp_path, monkeypatch):
     from fleet import config
+
     p = tmp_path / "fleet.toml"
     p.write_text(open(os.path.join(SRC, "fleet.example.toml")).read().replace('bucket = ""', 'bucket = "example-b"'))
     monkeypatch.setenv("FLEET_CONFIG", str(p))
@@ -81,11 +98,13 @@ def fake_tm(activity, killed):
         if a[0] == "display-message":
             return SimpleNamespace(returncode=0, stdout=str(activity), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
+
     return tm
 
 
 def test_a_delivered_message_resets_the_idle_clock(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -99,6 +118,7 @@ def test_a_delivered_message_resets_the_idle_clock(env):
     def deliver(slug):  # as the real one: the message is typed, then last_active is written
         lane_watch.update(w.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=lane_watch.now()))
         return True
+
     w.deliver = deliver
     lanes_json = os.path.join(env["_tmp"], "store", "ledger", "lanes", "a.json")
     d = json.load(open(lanes_json))
@@ -117,6 +137,7 @@ def test_a_delivered_message_resets_the_idle_clock(env):
 
 def test_a_quiet_lane_with_open_items_gets_one_status_check(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -131,6 +152,7 @@ def test_a_quiet_lane_with_open_items_gets_one_status_check(env):
         if a[0] == "send-keys" and "-l" in a:
             typed.append(a[-1])
         return base(*a, **k)
+
     w.tm = tm
     w.deliver = lambda slug: False
     w.stage()
@@ -162,8 +184,8 @@ def test_coord_watch_reports_each_event_once_across_restarts(env):
 
 
 def test_coord_watch_noprogress_and_one_run_per_state(env, tmp_path):
-    from fleet import coord_watch
-    from fleet import config
+    from fleet import config, coord_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -187,7 +209,9 @@ def test_coord_watch_reads_an_older_state_file(env, tmp_path):
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "ask", "a", "old question")
-    name = [m for m in os.listdir(os.path.join(env["_tmp"], "store", "ledger", "messages")) if m.endswith("-lane.json")][0]
+    name = [
+        m for m in os.listdir(os.path.join(env["_tmp"], "store", "ledger", "messages")) if m.endswith("-lane.json")
+    ][0]
     sp = tmp_path / "old.json"
     sp.write_text(json.dumps({"msgs": ["ledger/messages/" + name], "blocked": [], "lanes": {}}))
     r = run(env, "coord_watch", "--once", "--state", str(sp))
@@ -195,10 +219,18 @@ def test_coord_watch_reads_an_older_state_file(env, tmp_path):
 
 
 def hook(env, payload, *args, extra=None):
-    import subprocess, sys
+    import subprocess
+    import sys
+
     e = {k: v for k, v in env.items() if not k.startswith("_")}
     e.update(extra or {})
-    return subprocess.run([sys.executable, "-m", "fleet.coord_hook", *args], input=json.dumps(payload), env=e, capture_output=True, text=True)
+    return subprocess.run(
+        [sys.executable, "-m", "fleet.coord_hook", *args],
+        input=json.dumps(payload),
+        env=e,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_coord_hook_tells_only_a_coordinator_to_keep_the_watch(env):
@@ -208,7 +240,11 @@ def test_coord_hook_tells_only_a_coordinator_to_keep_the_watch(env):
     assert hook(env, ev, "--mark").returncode == 0
     r = hook(env, ev)
     out = json.loads(r.stdout)["hookSpecificOutput"]
-    assert out["hookEventName"] == "UserPromptSubmit" and "fleet-coord-watch" in out["additionalContext"] and "Monitor" in out["additionalContext"]
+    assert (
+        out["hookEventName"] == "UserPromptSubmit"
+        and "fleet-coord-watch" in out["additionalContext"]
+        and "Monitor" in out["additionalContext"]
+    )
     assert "start it again" in out["additionalContext"]
     r = hook(env, dict(ev, hook_event_name="SessionStart"))
     assert json.loads(r.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
@@ -219,28 +255,55 @@ def test_coord_hook_tells_only_a_coordinator_to_keep_the_watch(env):
 
 
 def test_coord_hook_never_blocks_on_bad_input(env):
-    import subprocess, sys
+    import subprocess
+    import sys
+
     e = {k: v for k, v in env.items() if not k.startswith("_")}
-    r = subprocess.run([sys.executable, "-m", "fleet.coord_hook"], input="{not json", env=e, capture_output=True, text=True)
+    r = subprocess.run(
+        [sys.executable, "-m", "fleet.coord_hook"], input="{not json", env=e, capture_output=True, text=True
+    )
     assert r.returncode == 0 and r.stdout == ""
     assert hook(env, {"session_id": "../../etc"}, "--mark").returncode != 0
 
 
 def test_hook_setup_keeps_other_settings_and_is_repeatable(tmp_path):
-    import subprocess, sys
+    import subprocess
+    import sys
+
     p = tmp_path / "settings.json"
-    other = {"model": "x", "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/mine"}]}],
-                                     "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/stop"}]}]}}
+    other = {
+        "model": "x",
+        "hooks": {
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/mine"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/stop"}]}],
+        },
+    }
     p.write_text(json.dumps(other))
 
     def go(*a):
-        r = subprocess.run([sys.executable, "-m", "fleet.claude_hook_setup", "--settings", str(p), "--command", "/b/fleet-coord-hook", *a],
-                           capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=SRC))
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "fleet.claude_hook_setup",
+                "--settings",
+                str(p),
+                "--command",
+                "/b/fleet-coord-hook",
+                *a,
+            ],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, PYTHONPATH=SRC),
+        )
         return r.stdout.strip()
+
     assert go("--add") == "changed"
     s = json.loads(p.read_text())
     cmds = {ev: [h["command"] for g in s["hooks"][ev] for h in g["hooks"]] for ev in s["hooks"]}
-    assert cmds["UserPromptSubmit"] == ["/usr/bin/mine", "/b/fleet-coord-hook"] and cmds["SessionStart"] == ["/b/fleet-coord-hook"]
+    assert cmds["UserPromptSubmit"] == ["/usr/bin/mine", "/b/fleet-coord-hook"] and cmds["SessionStart"] == [
+        "/b/fleet-coord-hook"
+    ]
     assert cmds["Stop"] == ["/usr/bin/stop"] and s["model"] == "x"
     assert go("--add") == "unchanged"
     assert go("--remove") == "changed"
@@ -250,6 +313,7 @@ def test_hook_setup_keeps_other_settings_and_is_repeatable(tmp_path):
 
 def test_place_message_that_failed_is_sent_on_the_next_place(env, monkeypatch):
     from fleet import config, ledger, store
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "first|one")
     st = store.open_store(config.load())
@@ -259,9 +323,12 @@ def test_place_message_that_failed_is_sent_on_the_next_place(env, monkeypatch):
         if "/inbox/" in name:
             raise OSError("store refused")
         return real(name, obj, gen)
+
     st.write = broken
     with pytest.raises(OSError):
-        ledger.run(ledger.parser().parse_args(["place", "a", "--name", "A", "--request", "r", "--item", "second|two"]), st)
+        ledger.run(
+            ledger.parser().parse_args(["place", "a", "--name", "A", "--request", "r", "--item", "second|two"]), st
+        )
     assert inbox(env, "a") == [] and any(i.get("notify") for i in lane(env, "a")["items"])
     st.write = real
     ledger.run(ledger.parser().parse_args(["place", "a", "--name", "A", "--request", "r", "--item", "second|two"]), st)
@@ -271,6 +338,7 @@ def test_place_message_that_failed_is_sent_on_the_next_place(env, monkeypatch):
 
 def test_failed_stall_check_is_retried_next_pass(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -286,6 +354,7 @@ def test_failed_stall_check_is_retried_next_pass(env):
         if a[0] == "send-keys" and "-l" in a:
             typed.append(a[-1])
         return base(*a, **k)
+
     w.tm, w.deliver = tm, (lambda slug: False)
     w.stage()
     assert "a" not in w.nudged
@@ -315,13 +384,16 @@ def test_items_from_another_request_bring_its_words(env):
     assert rec["request"] == "r1" and rec["requests"] == ["r1", "r2"]
     assert [i.get("request") for i in rec["items"]] == [None, "r2"]
     msgs = inbox(env, "a")
-    assert len(msgs) == 1 and "y (done when: two)" in msgs[0] and "Second" in msgs[0] and "now the second thing" in msgs[0]
+    assert (
+        len(msgs) == 1 and "y (done when: two)" in msgs[0] and "Second" in msgs[0] and "now the second thing" in msgs[0]
+    )
     req2 = json.load(open(os.path.join(env["_tmp"], "store", "ledger", "requests", "r2.json")))
     assert req2["lanes"] == ["a"]
 
 
 def test_state_update_never_moves_the_clock_back(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     cfg = config.load()
@@ -338,6 +410,7 @@ def test_state_update_never_moves_the_clock_back(env):
         lane_watch.update(w.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=lane_watch.now()))
         fresh.append(lane(env, "a")["last_active"])
         return True
+
     w.deliver = deliver
     w.stage()
     rec = lane(env, "a")
@@ -346,6 +419,7 @@ def test_state_update_never_moves_the_clock_back(env):
 
 def test_a_completed_owed_enter_counts_as_a_delivery(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     cfg = config.load()
@@ -371,6 +445,7 @@ def test_same_title_from_another_request_is_refused(env):
 
 def test_a_delivery_never_moves_a_later_clock_back(env, monkeypatch):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -388,6 +463,7 @@ def test_a_delivery_never_moves_a_later_clock_back(env, monkeypatch):
 
 def test_no_stall_check_right_after_a_watcher_restart(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -401,6 +477,7 @@ def test_no_stall_check_right_after_a_watcher_restart(env):
         if a[0] == "send-keys" and "-l" in a:
             typed.append(a[-1])
         return base(*a, **k)
+
     w.tm, w.deliver = tm, (lambda slug: False)
     w.stage()
     assert typed == [], "a watcher that just started does not count the pane's old quiet time"
@@ -411,6 +488,7 @@ def test_no_stall_check_right_after_a_watcher_restart(env):
 
 def test_no_stall_check_right_after_an_idle_lane_gets_a_message(env):
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "idle")
@@ -428,6 +506,7 @@ def test_no_stall_check_right_after_an_idle_lane_gets_a_message(env):
     def deliver(slug):
         lane_watch.update(w.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=lane_watch.now()))
         return True
+
     w.tm, w.deliver = tm, deliver
     w.stage()
     assert lane(env, "a")["state"] == "running"
@@ -444,18 +523,33 @@ def test_coord_watch_wakes_on_a_wait_written_in_a_verdict(env):
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y", "--item", "z|q")
     assert run(env, "coord_watch", "--once").stdout == ""
-    run(env, "ledger", "item", "a", "x", "--status", "doing", "--verdict", "Built; waiting on the coordinator's install")
+    run(
+        env, "ledger", "item", "a", "x", "--status", "doing", "--verdict", "Built; waiting on the coordinator's install"
+    )
     r = run(env, "coord_watch", "--once")
     assert r.stdout.strip() == "WAITING a | x | Built; waiting on the coordinator's install"
     assert run(env, "coord_watch", "--once").stdout == "", "reported once"
     run(env, "ledger", "item", "a", "x", "--status", "doing", "--verdict", "Still needs the coordinator to install it")
-    assert run(env, "coord_watch", "--once").stdout.startswith("WAITING a | x | Still needs"), "a changed wait is reported again"
-    run(env, "ledger", "item", "a", "z", "--status", "done", "--verdict", "done; waiting on the coordinator was resolved")
+    assert run(env, "coord_watch", "--once").stdout.startswith("WAITING a | x | Still needs"), (
+        "a changed wait is reported again"
+    )
+    run(
+        env,
+        "ledger",
+        "item",
+        "a",
+        "z",
+        "--status",
+        "done",
+        "--verdict",
+        "done; waiting on the coordinator was resolved",
+    )
     assert "WAITING a | z" not in run(env, "coord_watch", "--once").stdout, "done items are not waits"
 
 
 def test_default_prompt_tells_a_lane_to_ask_when_it_waits():
     from fleet import config
+
     p = config.DEFAULT_PROMPT.format(lane_name="L", lane_slug="lane-x", request_name="R", request_words="W")
     assert "wait on the coordinator" in p and "`fleet-ledger ask lane-x <what you need>`" in p
     assert "only in a verdict" in p
@@ -467,6 +561,7 @@ def started(calls):
 
 def host_watcher(env, host):
     from fleet import config, lane_watch
+
     cfg = config.load()
     cfg["lanes"]["host"] = host
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
@@ -481,12 +576,14 @@ def host_watcher(env, host):
         if a[0] == "display-message":
             return SimpleNamespace(returncode=0, stdout=str(int(time.time())), stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
+
     w.tm, w.calls, w.alive_set = tm, calls, alive
     return w
 
 
 def test_two_watchers_race_for_one_lane_and_exactly_one_starts_it(env, monkeypatch):
     from fleet import lane_watch
+
     monkeypatch.setattr(lane_watch, "START_CHECK_S", 0)
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
@@ -498,6 +595,7 @@ def test_two_watchers_race_for_one_lane_and_exactly_one_starts_it(env, monkeypat
             raced.append(1)
             one.stage()
         return real_write(name, obj, gen)
+
     two.st.write = write
     two.stage()
     assert len(started(one.calls)) + len(started(two.calls)) == 1
@@ -540,6 +638,7 @@ def test_a_live_lane_without_a_host_is_adopted_and_set_moves_it(env):
 def test_the_map_shows_each_lane_machine(env):
     from fleet import config, ledger_map
     from fleet.store import open_store
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--host", "vm-one")

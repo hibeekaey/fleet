@@ -5,10 +5,10 @@ import os
 import threading
 
 import pytest
+from conftest import run
 
 from fleet import config, ledger_map
 from fleet.store import Local, ReadOnly
-from conftest import run
 
 
 class Spy:
@@ -82,6 +82,7 @@ def test_readonly_open_creates_nothing(tmp_path, monkeypatch):
     cfg.write_text('[store]\nbackend = "local"\npath = "%s"\n' % (tmp_path / "nostore"))
     monkeypatch.setenv("FLEET_CONFIG", str(cfg))
     from fleet.store import open_store
+
     st = open_store(config.load(), readonly=True)
     assert not hasattr(st, "write") and st.list("lanes/") == []
     assert not (tmp_path / "nostore").exists()
@@ -176,6 +177,7 @@ def test_map_remembers_its_token_in_a_cookie(served):
         r = c.getresponse()
         r.read()
         return r.status, r.getheader("Set-Cookie") or ""
+
     try:
         code, sc = get("/?token=s3cret")
         assert code == 200 and "fleet_map_token=s3cret" in sc

@@ -8,6 +8,7 @@ A session is a coordinator when FLEET_COORDINATOR_SESSION=1 is set in its enviro
 marked: `fleet-coord-hook --mark` (a hook, for example a work-mode question, pipes the same event JSON into it) or
 `fleet-coord-hook --mark --session ID`; `--unmark` removes the mark. Marks live in the state folder under coordinators/.
 Exit 0 always: a broken hook must never block a prompt."""
+
 import argparse
 import json
 import os
@@ -18,8 +19,9 @@ from . import config
 
 INSTRUCTION = (
     "This session is a fleet coordinator. Keep `{cmd}` running under your Monitor tool for as long as any lane you "
-    "placed has open items: every line it prints is a lane event (MSG, BLOCKED, DONE, CLEARED, NOPROGRESS, READFAIL) to route "
-    "at once. If it is not running, or the monitor expired or stopped, start it again now with the same command.")
+    "placed has open items: every line it prints is a lane event (MSG, BLOCKED, WAITING, DONE, CLEARED, NOPROGRESS, READFAIL) to route "
+    "at once. If it is not running, or the monitor expired or stopped, start it again now with the same command."
+)
 
 
 def marks():
@@ -39,11 +41,15 @@ def is_coordinator(sid):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="fleet-coord-hook", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="fleet-coord-hook", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--mark", action="store_true")
     ap.add_argument("--unmark", action="store_true")
     ap.add_argument("--session", default="")
-    ap.add_argument("--watch", default="fleet-coord-watch", help="the watch command the session is told to keep running")
+    ap.add_argument(
+        "--watch", default="fleet-coord-watch", help="the watch command the session is told to keep running"
+    )
     g = ap.parse_args(argv)
     try:
         event = {} if g.session or sys.stdin.isatty() else json.loads(sys.stdin.read() or "{}")
@@ -64,7 +70,11 @@ def main(argv=None):
         if not is_coordinator(sid):
             return
         name = event.get("hook_event_name") or "UserPromptSubmit"
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": INSTRUCTION.format(cmd=g.watch)}}))
+        print(
+            json.dumps(
+                {"hookSpecificOutput": {"hookEventName": name, "additionalContext": INSTRUCTION.format(cmd=g.watch)}}
+            )
+        )
     except Exception as e:
         print("fleet-coord-hook: %r" % e, file=sys.stderr)
 

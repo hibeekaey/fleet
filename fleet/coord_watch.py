@@ -11,20 +11,23 @@ Reads the ledger every --poll seconds and prints one line per new event:
   READFAIL <n> | error                  the ledger read failed n times in a row (printed at 5 and 30)
 The state file (default: coord-watch.json in the state folder) records what was printed, so a restarted watch does
 not repeat events; an event is recorded right after it is printed. One run per state file at a time."""
+
 import argparse
 import fcntl
-import re
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 
 from . import config
 from .store import NotFound, open_store
 
-
-WAITS = re.compile(r"\b(wait(s|ing)?\s+(on|for)\s+(the\s+)?coordinator|needs?\s+(the\s+)?coordinator|coordinator\s+(to|must|should)\s)", re.I)
+WAITS = re.compile(
+    r"\b(wait(s|ing)?\s+(on|for)\s+(the\s+)?coordinator|needs?\s+(the\s+)?coordinator|coordinator\s+(to|must|should)\s)",
+    re.I,
+)
 
 
 def load_state(path):
@@ -107,7 +110,9 @@ def scan(st, S, stall_s, say, save=lambda: None, t=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="fleet-coord-watch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="fleet-coord-watch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--poll", type=float, default=60)
     ap.add_argument("--stall", type=float, default=45, help="minutes without item change before NOPROGRESS")
     ap.add_argument("--state", default="", help="state file (default: coord-watch.json in the state folder)")

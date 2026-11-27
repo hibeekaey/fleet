@@ -6,17 +6,18 @@ never echoes errors, and sends a strict Content-Security-Policy. It binds map.bi
 any other bind unless map.token is set; then every request, whatever its method, needs "Authorization: Bearer <token>"
 or ?token=<token>; a visit with a right ?token= sets an HttpOnly, SameSite=Strict cookie holding it, so the plain
 address works afterwards. The map speaks plain HTTP: off loopback, put it behind a TLS proxy so the token is not sent in clear."""
+
 import argparse
 import base64
 import calendar
 import hashlib
 import hmac
 import html
+import http.cookies
 import json
 import sys
 import threading
 import time
-import http.cookies
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -42,6 +43,7 @@ summary{list-style:none;cursor:pointer;padding:12px 10px;margin:0 -10px;border-r
 ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 1fr;gap:2px 6px;padding:5px 0}li .g{color:var(--mut)}li.done .g{color:var(--run)}li.doing .g{color:var(--acc)}li.blocked .g,li.blocked .t{color:var(--bad)}li .v{grid-column:2;color:var(--mut);font-size:13px}
 """
 
+
 class Map:
     def __init__(self, store, ttl=3):
         self.st, self.ttl = store, ttl
@@ -65,40 +67,71 @@ class Map:
 
     def page(self):
         d = self.read()
-        lanes = {l.get("slug"): l for l in d["lanes"]}
+        lanes = {ln.get("slug"): ln for ln in d["lanes"]}
         out = []
-        n_run = sum(1 for l in d["lanes"] if l.get("state") == "running")
-        n_it = sum(len(l.get("items", [])) for l in d["lanes"])
-        n_dn = sum(1 for l in d["lanes"] for i in l.get("items", []) if i.get("status") == "done")
+        n_run = sum(1 for ln in d["lanes"] if ln.get("state") == "running")
+        n_it = sum(len(ln.get("items", [])) for ln in d["lanes"])
+        n_dn = sum(1 for ln in d["lanes"] for i in ln.get("items", []) if i.get("status") == "done")
         for r in sorted(d["requests"], key=lambda r: r.get("created", ""), reverse=True):
             rows = []
             for s in r.get("lanes", []):
-                l = lanes.get(s)
-                if not l:
+                ln = lanes.get(s)
+                if not ln:
                     continue
-                st = cls(l.get("state"), STATES, "queued")
-                items = l.get("items", [])
+                st = cls(ln.get("state"), STATES, "queued")
+                items = ln.get("items", [])
                 done = sum(1 for i in items if i.get("status") == "done")
                 pct = int(100 * done / len(items)) if items else 0
-                li = "".join("<li class='%s'><span class=g>%s</span><span class=t>%s</span>%s</li>" % (
-                    cls(i.get("status"), ITEM_STATES, "todo"), GL[cls(i.get("status"), ITEM_STATES, "todo")], esc(i.get("title")),
-                    "<span class=v>%s</span>" % esc(str(i.get("verdict"))[:200]) if i.get("verdict") else "") for i in items)
-                rows.append("<details class='lane %s' data-s='%s'><summary><div class=top><span class=caret></span><span class=name>%s</span>"
-                            "<span class='chip %s'><i></i>%s</span><span class=when>%s%d of %d done · %s</span></div>"
-                            "<div class=bar><div style='width:%d%%'></div></div></summary><ul>%s</ul></details>" % (
-                                st, esc(s), esc(l.get("name", s)), st, st.title(),
-                                "on %s · " % esc(l["host"]) if l.get("host") else "", done, len(items),
-                                esc(ago(l.get("last_active", "")) or fmt(l.get("last_active", ""))), pct, li))
-            out.append("<section class=req><h2>%s</h2><p class=words>%s</p>%s</section>" % (
-                esc(r.get("name")), esc(str(r.get("words", ""))[:300]), "".join(rows) or "<p class=words>No lanes yet</p>"))
-        stats = "".join("<div class=stat><b>%s</b><span>%s</span></div>" % x for x in (
-            (len(d["requests"]), "Requests"), (n_run, "Running"), ("%d/%d" % (n_dn, n_it), "Items Done")))
-        return ("<header><div><h1>Lane Map</h1><p class=sub>Every request and the lanes working it, live from the ledger</p></div>"
-                "<div class=stats>%s</div></header>%s" % (stats, "".join(out) or "<p class=sub>No requests yet</p>"))
+                li = "".join(
+                    "<li class='%s'><span class=g>%s</span><span class=t>%s</span>%s</li>"
+                    % (
+                        cls(i.get("status"), ITEM_STATES, "todo"),
+                        GL[cls(i.get("status"), ITEM_STATES, "todo")],
+                        esc(i.get("title")),
+                        "<span class=v>%s</span>" % esc(str(i.get("verdict"))[:200]) if i.get("verdict") else "",
+                    )
+                    for i in items
+                )
+                rows.append(
+                    "<details class='lane %s' data-s='%s'><summary><div class=top><span class=caret></span><span class=name>%s</span>"
+                    "<span class='chip %s'><i></i>%s</span><span class=when>%s%d of %d done · %s</span></div>"
+                    "<div class=bar><div style='width:%d%%'></div></div></summary><ul>%s</ul></details>"
+                    % (
+                        st,
+                        esc(s),
+                        esc(ln.get("name", s)),
+                        st,
+                        st.title(),
+                        "on %s · " % esc(ln["host"]) if ln.get("host") else "",
+                        done,
+                        len(items),
+                        esc(ago(ln.get("last_active", "")) or fmt(ln.get("last_active", ""))),
+                        pct,
+                        li,
+                    )
+                )
+            out.append(
+                "<section class=req><h2>%s</h2><p class=words>%s</p>%s</section>"
+                % (
+                    esc(r.get("name")),
+                    esc(str(r.get("words", ""))[:300]),
+                    "".join(rows) or "<p class=words>No lanes yet</p>",
+                )
+            )
+        stats = "".join(
+            "<div class=stat><b>%s</b><span>%s</span></div>" % x
+            for x in ((len(d["requests"]), "Requests"), (n_run, "Running"), ("%d/%d" % (n_dn, n_it), "Items Done"))
+        )
+        return (
+            "<header><div><h1>Lane Map</h1><p class=sub>Every request and the lanes working it, live from the ledger</p></div>"
+            "<div class=stats>%s</div></header>%s" % (stats, "".join(out) or "<p class=sub>No requests yet</p>")
+        )
 
     def full(self):
-        return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Lane Map</title><style>%s</style><main id=app>%s</main><script>%s</script>" % (CSS, self.page(), JS))
+        return (
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Lane Map</title><style>%s</style><main id=app>%s</main><script>%s</script>" % (CSS, self.page(), JS)
+        )
 
 
 def esc(v):
@@ -121,21 +154,40 @@ def ago(t):
         s = max(0, int(time.time() - calendar.timegm(time.strptime(t, "%Y%m%dT%H%M%SZ"))))
     except (TypeError, ValueError):
         return ""
-    return "just now" if s < 60 else "%d min ago" % (s // 60) if s < 3600 else "%d h ago" % (s // 3600) if s < 172800 else "%d days ago" % (s // 86400)
+    return (
+        "just now"
+        if s < 60
+        else "%d min ago" % (s // 60)
+        if s < 3600
+        else "%d h ago" % (s // 3600)
+        if s < 172800
+        else "%d days ago" % (s // 86400)
+    )
 
 
 GL = {"done": "●", "doing": "◐", "blocked": "⚠", "todo": "○"}
-JS = ("(function(){var a=document.getElementById('app');"
-      "function keep(){var o={};a.querySelectorAll('details[open]').forEach(function(d){o[d.dataset.s]=1});return o}"
-      "function go(){if(document.hidden)return;"
-      "fetch('/frag'+location.search,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(h){if(!h)return;"
-      "if(h===a.innerHTML.replace(/ open=\"\"/g,''))return;var o=keep();a.innerHTML=h;"
-      "a.querySelectorAll('details').forEach(function(d){if(o[d.dataset.s])d.open=true})}).catch(function(){})}"
-      "setInterval(go,10000);document.addEventListener('visibilitychange',function(){if(!document.hidden)go()})})()")
-CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-%s'; connect-src 'self'; img-src 'none'; "
-       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'" % base64.b64encode(hashlib.sha256(JS.encode()).digest()).decode())
-HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-           "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+JS = (
+    "(function(){var a=document.getElementById('app');"
+    "function keep(){var o={};a.querySelectorAll('details[open]').forEach(function(d){o[d.dataset.s]=1});return o}"
+    "function go(){if(document.hidden)return;"
+    "fetch('/frag'+location.search,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(h){if(!h)return;"
+    "if(h===a.innerHTML.replace(/ open=\"\"/g,''))return;var o=keep();a.innerHTML=h;"
+    "a.querySelectorAll('details').forEach(function(d){if(o[d.dataset.s])d.open=true})}).catch(function(){})}"
+    "setInterval(go,10000);document.addEventListener('visibilitychange',function(){if(!document.hidden)go()})})()"
+)
+CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-%s'; connect-src 'self'; img-src 'none'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    % base64.b64encode(hashlib.sha256(JS.encode()).digest()).decode()
+)
+HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 
 
 def handler(m, token=""):
@@ -150,7 +202,9 @@ def handler(m, token=""):
             for k, v in {**HEADERS, **(extra or {})}.items():
                 self.send_header(k, v)
             if self.set_cookie and code == 200:
-                self.send_header("Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" % (COOKIE, token))
+                self.send_header(
+                    "Set-Cookie", "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" % (COOKIE, token)
+                )
             self.send_header("Content-Type", ct)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -166,8 +220,11 @@ def handler(m, token=""):
             except http.cookies.CookieError:
                 pass
             jar = cookies[COOKIE].value if COOKIE in cookies else ""
-            if not token or hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token) \
-                    or hmac.compare_digest(jar, token):
+            if (
+                not token
+                or hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token)
+                or hmac.compare_digest(jar, token)
+            ):
                 return True
             if hmac.compare_digest(dict(urllib.parse.parse_qsl(query)).get("token", ""), token):
                 self.set_cookie = True  # one visit with ?token= is remembered, so the plain address works after it
@@ -189,7 +246,9 @@ def handler(m, token=""):
                 else:
                     return self._send(404, b"not found", "text/plain", head=head)
             except Exception as e:
-                print(time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "read failed:", repr(e), file=sys.stderr, flush=True)
+                print(
+                    time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), "read failed:", repr(e), file=sys.stderr, flush=True
+                )
                 return self._send(503, b"ledger unavailable", "text/plain", head=head)
             self._send(200, body, ct, head=head)
 
@@ -211,6 +270,7 @@ def handler(m, token=""):
 
         def log_message(self, *a):
             pass
+
     return H
 
 
@@ -220,13 +280,17 @@ COOKIE = "fleet_map_token"
 
 def serve(m, bind, port, token=""):
     if bind not in LOOPBACK and not token:
-        raise config.ConfigError("map.bind %s is not loopback: set map.token (or FLEET_MAP_TOKEN) to expose the map" % bind)
+        raise config.ConfigError(
+            "map.bind %s is not loopback: set map.token (or FLEET_MAP_TOKEN) to expose the map" % bind
+        )
     return ThreadingHTTPServer((bind, port), handler(m, token))
 
 
 def main(argv=None):
     cfg = config.load()
-    ap = argparse.ArgumentParser(prog="fleet-ledger-map", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        prog="fleet-ledger-map", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--port", type=int, default=int(cfg["map"]["port"]))
     ap.add_argument("--bind", default=cfg["map"]["bind"])
     g = ap.parse_args(argv)

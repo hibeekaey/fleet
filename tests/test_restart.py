@@ -8,12 +8,16 @@ from conftest import popen, run
 
 
 def sessions(e):
-    r = subprocess.run(["tmux", "-L", e["_sock"], "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True)
+    r = subprocess.run(
+        ["tmux", "-L", e["_sock"], "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True
+    )
     return r.stdout.split()
 
 
 def pane(e, n):
-    return subprocess.run(["tmux", "-L", e["_sock"], "capture-pane", "-p", "-t", "=" + n + ":"], capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["tmux", "-L", e["_sock"], "capture-pane", "-p", "-t", "=" + n + ":"], capture_output=True, text=True
+    ).stdout
 
 
 def wait(cond, t=15):
@@ -40,7 +44,19 @@ def test_killed_watcher_resumes_without_duplicates(env):
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "place", "b", "--name", "B", "--request", "r", "--item", "x|y")
     w1 = popen(env, "lane_watch")
-    assert wait(lambda: sorted(sessions(env)) == ["lane-a", "lane-b"] and lane(env, "a")["state"] == "running" and lane(env, "b")["state"] == "running"), (sessions(env), lane(env, "a")["state"], lane(env, "b")["state"], w1.poll(), w1.poll() is not None and w1.stdout.read())
+    assert wait(
+        lambda: (
+            sorted(sessions(env)) == ["lane-a", "lane-b"]
+            and lane(env, "a")["state"] == "running"
+            and lane(env, "b")["state"] == "running"
+        )
+    ), (
+        sessions(env),
+        lane(env, "a")["state"],
+        lane(env, "b")["state"],
+        w1.poll(),
+        w1.poll() is not None and w1.stdout.read(),
+    )
     run(env, "ledger", "send", "a", "first message")
     assert wait(lambda: pane(env, "lane-a").count("first message") == 1), (pane(env, "lane-a"), w1.poll())
     out1 = stop(w1)
@@ -63,7 +79,9 @@ def test_killed_watcher_resumes_without_duplicates(env):
 
 def test_failed_delivery_is_not_recorded(env, monkeypatch):
     from types import SimpleNamespace
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -79,6 +97,7 @@ def test_failed_delivery_is_not_recorded(env, monkeypatch):
     def enter_fails(*a, **k):
         calls.append(a)
         return SimpleNamespace(returncode=1 if a[-1] == "Enter" else 0, stdout="0", stderr="")
+
     w.tm = enter_fails
     assert w.deliver("a") is True and len(w.seen) == 1 and w.pending["a"]["key"] == next(iter(w.seen))
     w.tm = lambda *a, **k: (calls.append(a), SimpleNamespace(returncode=0, stdout="0", stderr=""))[1]
@@ -130,8 +149,11 @@ def test_once_fails_loudly(env):
 
 def test_failed_start_fails_the_pass(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     cfg = config.load()
@@ -160,8 +182,11 @@ def test_command_that_exits_at_once_is_a_failed_start(env):
 
 def test_failed_clear_keeps_the_lane(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--state", "running")
@@ -175,6 +200,7 @@ def test_failed_clear_keeps_the_lane(env):
         if a[0] == "display-message":
             return SimpleNamespace(returncode=0, stdout="1", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
+
     w.tm = tm
     with pytest.raises(RuntimeError):
         w.stage()
@@ -183,6 +209,7 @@ def test_failed_clear_keeps_the_lane(env):
 
 def test_unreadable_claude_json_is_left_alone(env):
     from fleet import config, lane_watch
+
     cj = os.path.join(env["HOME"], ".claude.json")
     with open(cj, "w") as f:
         f.write("{half")
@@ -193,8 +220,11 @@ def test_unreadable_claude_json_is_left_alone(env):
 
 def test_kill_between_text_and_enter_sends_only_the_enter_after_restart(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -207,6 +237,7 @@ def test_kill_between_text_and_enter_sends_only_the_enter_after_restart(env):
         if a[-1] == "Enter":
             raise Killed()
         return SimpleNamespace(returncode=0, stdout="0", stderr="")
+
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
     w.tm = dies_at_enter
     with pytest.raises(Killed):
@@ -221,6 +252,7 @@ def test_kill_between_text_and_enter_sends_only_the_enter_after_restart(env):
 
 def test_claude_json_keeps_its_mode_and_odd_shapes_are_left_alone(env):
     from fleet import config, lane_watch
+
     cj = os.path.join(env["HOME"], ".claude.json")
     cfg = config.load()
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
@@ -238,8 +270,11 @@ def test_claude_json_keeps_its_mode_and_odd_shapes_are_left_alone(env):
 
 def test_kill_after_the_mark_but_before_typing_sends_no_lone_enter(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -252,6 +287,7 @@ def test_kill_after_the_mark_but_before_typing_sends_no_lone_enter(env):
         if "-l" in a:
             raise Killed()
         return SimpleNamespace(returncode=0, stdout="0", stderr="")
+
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
     w.tm = dies_at_typing
     with pytest.raises(Killed):
@@ -267,8 +303,11 @@ def test_kill_after_the_mark_but_before_typing_sends_no_lone_enter(env):
 
 def test_owed_enter_for_a_replaced_session_retypes_the_message(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -285,7 +324,9 @@ def test_owed_enter_for_a_replaced_session_retypes_the_message(env):
                 raise Killed()
             calls.append(a)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+
         return tm
+
     calls = []
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
     w.tm = session("$1old")
@@ -313,8 +354,11 @@ def test_adopted_session_gets_the_resume_marker(env):
 
 def test_kill_before_the_marker_then_dead_session_starts_fresh_with_nothing_lost(env):
     from types import SimpleNamespace
+
     import pytest
+
     from fleet import config, lane_watch
+
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "send", "a", "hello")
@@ -327,6 +371,7 @@ def test_kill_before_the_marker_then_dead_session_starts_fresh_with_nothing_lost
         if a[0] == "new-session":
             raise Killed()
         return SimpleNamespace(returncode=1, stdout="", stderr="")
+
     w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
     w.tm = dies_after_new_session
     with pytest.raises(Killed):
@@ -337,12 +382,15 @@ def test_kill_before_the_marker_then_dead_session_starts_fresh_with_nothing_lost
 
 def test_consecutive_failed_passes_stop_the_watcher(env, monkeypatch):
     import pytest
+
     from fleet import lane_watch
+
     n = []
 
     def boom(self):
         n.append(1)
         raise RuntimeError("ledger down")
+
     monkeypatch.setattr(lane_watch.Watcher, "stage", boom)
     monkeypatch.setattr(lane_watch.time, "sleep", lambda *a: None)
     with pytest.raises(SystemExit) as e:
@@ -352,8 +400,13 @@ def test_consecutive_failed_passes_stop_the_watcher(env, monkeypatch):
 
 def test_continue_only_for_the_claude_program(env):
     from fleet import config, lane_watch
+
     cfg = config.load()
-    for cmd, want in (("claude --model opus", True), ("/usr/local/bin/claude -p", True),
-                      ("sh -c 'run-claude-like-thing'", False), ("/opt/claude-tools/agent", False)):
+    for cmd, want in (
+        ("claude --model opus", True),
+        ("/usr/local/bin/claude -p", True),
+        ("sh -c 'run-claude-like-thing'", False),
+        ("/opt/claude-tools/agent", False),
+    ):
         cfg["lanes"]["command"] = cmd
         assert lane_watch.Watcher(cfg, lane_watch.open_store(cfg)).is_claude is want, cmd

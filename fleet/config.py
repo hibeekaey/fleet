@@ -3,6 +3,7 @@
 Environment variables override single values: FLEET_BUCKET, FLEET_LEDGER_PREFIX, FLEET_CREDENTIALS,
 FLEET_STORE_BACKEND, FLEET_STORE_PATH, FLEET_LANE_HOME, FLEET_LANE_CMD, FLEET_IDLE_DAYS, FLEET_POLL_S,
 FLEET_TMUX_SOCKET, FLEET_MAP_BIND, FLEET_MAP_PORT, FLEET_MAP_CREDENTIALS, FLEET_MAP_TOKEN."""
+
 import os
 import sys
 import tomllib
@@ -17,8 +18,10 @@ DEFAULT_PROMPT = (
     "New messages from the coordinator are typed into this session."
 )
 
-DEFAULT_STALL = ("Status check from the coordinator: you have been quiet for {minutes} minutes with open items. "
-                 "Say what you are waiting on; if a tool or verifier run has hung, stop it and run it again.")
+DEFAULT_STALL = (
+    "Status check from the coordinator: you have been quiet for {minutes} minutes with open items. "
+    "Say what you are waiting on; if a tool or verifier run has hung, stop it and run it again."
+)
 
 DEFAULTS = {
     "store": {"backend": "gcs", "bucket": "", "prefix": "ledger/", "credentials": "", "path": ""},
@@ -73,7 +76,7 @@ def load():
             with open(p, "rb") as f:
                 raw = tomllib.load(f)
         except tomllib.TOMLDecodeError as e:
-            raise ConfigError("%s is not valid TOML: %s" % (p, e))
+            raise ConfigError("%s is not valid TOML: %s" % (p, e)) from None
         for sec, vals in raw.items():
             if sec == "install" and isinstance(vals, dict):
                 continue  # read and checked by install.sh only
@@ -88,15 +91,23 @@ def load():
             try:
                 cfg[sec][k] = typ(os.environ[var])
             except ValueError:
-                raise ConfigError("%s=%r is not a %s" % (var, os.environ[var], typ.__name__))
+                raise ConfigError("%s=%r is not a %s" % (var, os.environ[var], typ.__name__)) from None
     for sec, vals in cfg.items():
         for k, v in vals.items():
             d = DEFAULTS[sec][k]
             if isinstance(d, float) and isinstance(v, int) and not isinstance(v, bool):
                 vals[k] = v = float(v)
             if not isinstance(v, type(d)) or isinstance(v, bool) != isinstance(d, bool):
-                raise ConfigError("%s: %s.%s must be a %s, not %r" % (
-                    p, sec, k, {str: "quoted string", int: "whole number", float: "number"}.get(type(d), type(d).__name__), v))
+                raise ConfigError(
+                    "%s: %s.%s must be a %s, not %r"
+                    % (
+                        p,
+                        sec,
+                        k,
+                        {str: "quoted string", int: "whole number", float: "number"}.get(type(d), type(d).__name__),
+                        v,
+                    )
+                )
     s = cfg["store"]
     if s["backend"] not in ("gcs", "local"):
         raise ConfigError("store.backend must be gcs or local, not %r" % s["backend"])
@@ -125,4 +136,5 @@ def state_dir():
 
 if __name__ == "__main__":
     import json
+
     json.dump(load(), sys.stdout, indent=1)

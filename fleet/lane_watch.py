@@ -22,6 +22,7 @@ so a restarted watcher adopts them instead of starting them again, and the deliv
 start attempts are written atomically after every change. --once runs one pass and exits 1 if it failed; 30 failed passes in a row stop the
 watcher with exit 1 so the service manager restarts it and the failure shows.
 Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, so the agent is ready to read them."""
+
 import calendar
 import fcntl
 import json
@@ -111,8 +112,12 @@ class Watcher:
         return int(v) if v.isdigit() else 0
 
     def prompt(self, lane, req):
-        return self.prompt_t.format(lane_name=lane.get("name", lane["slug"]), lane_slug=lane["slug"],
-                                    request_name=req.get("name", ""), request_words=req.get("words", ""))
+        return self.prompt_t.format(
+            lane_name=lane.get("name", lane["slug"]),
+            lane_slug=lane["slug"],
+            request_name=req.get("name", ""),
+            request_words=req.get("words", ""),
+        )
 
     def trust(self, wd):
         cj = os.path.join(os.path.expanduser("~"), ".claude.json")
@@ -124,8 +129,11 @@ class Watcher:
         except (OSError, ValueError) as e:
             print(now(), "not touching unreadable", cj, repr(e), file=sys.stderr, flush=True)
             return
-        if not isinstance(cfg, dict) or not isinstance(cfg.get("projects", {}), dict) \
-                or not isinstance(cfg.get("projects", {}).get(wd, {}), dict):
+        if (
+            not isinstance(cfg, dict)
+            or not isinstance(cfg.get("projects", {}), dict)
+            or not isinstance(cfg.get("projects", {}).get(wd, {}), dict)
+        ):
             print(now(), "not touching", cj, "(unexpected shape)", file=sys.stderr, flush=True)
             return
         if cfg.get("projects", {}).get(wd, {}).get("hasTrustDialogAccepted"):
@@ -145,7 +153,9 @@ class Watcher:
             self.trust(wd)
         marker = os.path.join(wd, ".started")
         resume = os.path.exists(marker)
-        cmd = self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
+        cmd = (
+            self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
+        )
         r = self.tm("new-session", "-d", "-s", n, "-c", wd, cmd)
         if r.returncode != 0:
             if self.alive(n):
@@ -179,7 +189,12 @@ class Watcher:
         """A running lane with open items and no session activity for stall_minutes gets one status check per period."""
         t = time.time()
         quiet_since = max(act, self.woke.get(slug, 0), self.started_at)
-        if not self.stall_s or not act or t - quiet_since <= self.stall_s or t - self.nudged.get(slug, 0) <= self.stall_s:
+        if (
+            not self.stall_s
+            or not act
+            or t - quiet_since <= self.stall_s
+            or t - self.nudged.get(slug, 0) <= self.stall_s
+        ):
             return
         minutes = int(self.stall_s // 60)
         tgt = "=" + n + ":"
@@ -191,9 +206,17 @@ class Watcher:
             print(now(), "stall check Enter failed", n, "will retry next pass", file=sys.stderr, flush=True)
             return
         self.nudged[slug] = t
-        self.st.write("messages/%s-%s-lane.json" % (msg_stamp(), slug), {
-            "at": now(), "from_lane": slug, "item": "", "kind": "stalled",
-            "words": "Quiet %d minutes with open items; status check sent to the lane." % minutes}, 0)
+        self.st.write(
+            "messages/%s-%s-lane.json" % (msg_stamp(), slug),
+            {
+                "at": now(),
+                "from_lane": slug,
+                "item": "",
+                "kind": "stalled",
+                "words": "Quiet %d minutes with open items; status check sent to the lane." % minutes,
+            },
+            0,
+        )
         print(now(), "stall", n, flush=True)
 
     def deliver(self, slug):
@@ -243,7 +266,9 @@ class Watcher:
             self.pending.pop(slug)
             atomic_json(self.pending_path, self.pending)
         if got:
-            update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=max(now(), c.get("last_active") or "")))
+            update(
+                self.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=max(now(), c.get("last_active") or ""))
+            )
             print(now(), "delivered to", n, flush=True)
         return got
 
@@ -256,12 +281,14 @@ class Watcher:
 
     def claim(self, name):
         """Writes this machine as the lane's host under a generation-match condition. True when the lane is ours."""
+
         def f(c):
             if c.get("host") == self.host:
                 return None
             if c.get("host"):
                 raise LookupError(c["host"])
             return dict(c, host=self.host)
+
         try:
             update(self.st, name, f)
         except LookupError as e:
@@ -293,7 +320,13 @@ class Watcher:
                         self.start(lane)
             elif live and s in ("queued", "running", "idle"):
                 if not lane.get("host") and not self.claim(name):
-                    print(now(), n, "runs here but the ledger gives the lane to another machine", file=sys.stderr, flush=True)
+                    print(
+                        now(),
+                        n,
+                        "runs here but the ledger gives the lane to another machine",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     self.errors += 1
                     continue
                 self.mark_started(slug)
@@ -308,11 +341,22 @@ class Watcher:
                 items = lane.get("items", [])
                 openw = any(i["status"] != "done" for i in items)
                 quiet = time.time() - act > 60
-                new = ("running" if (s == "queued" or (s == "idle" and (openw or got)))
-                       else "idle" if (s == "running" and items and not openw and quiet) else s)
+                new = (
+                    "running"
+                    if (s == "queued" or (s == "idle" and (openw or got)))
+                    else "idle"
+                    if (s == "running" and items and not openw and quiet)
+                    else s
+                )
                 if new != s or last > epoch(lane.get("last_active")) + 300:
                     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(last))
-                    update(self.st, name, lambda c: dict(c, state=new, session=n, last_active=max(stamp, c.get("last_active") or "")))
+                    update(
+                        self.st,
+                        name,
+                        lambda c, new=new, n=n, stamp=stamp: dict(
+                            c, state=new, session=n, last_active=max(stamp, c.get("last_active") or "")
+                        ),
+                    )
                     print(now(), n, s, "->", new, flush=True)
                 if got or (new == "running" and s != "running"):
                     self.woke[slug] = time.time()
@@ -337,7 +381,10 @@ def single_instance(home):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("fleet-lane-watch: another watcher holds %s" % p)
-    fd.seek(0); fd.truncate(); fd.write(str(os.getpid())); fd.flush()
+    fd.seek(0)
+    fd.truncate()
+    fd.write(str(os.getpid()))
+    fd.flush()
     return fd
 
 

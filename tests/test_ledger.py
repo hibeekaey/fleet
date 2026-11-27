@@ -6,7 +6,12 @@ from conftest import run
 
 def test_round_trip(env):
     assert run(env, "ledger", "request", "site", "--name", "Site", "--words", "build it").returncode == 0
-    assert run(env, "ledger", "place", "web", "--name", "Web", "--request", "site", "--item", "Home page|renders").returncode == 0
+    assert (
+        run(
+            env, "ledger", "place", "web", "--name", "Web", "--request", "site", "--item", "Home page|renders"
+        ).returncode
+        == 0
+    )
     assert run(env, "ledger", "item", "web", "Home page", "--status", "done", "--verdict", "ok").returncode == 0
     lane = json.loads(run(env, "ledger", "lane", "web").stdout)
     assert lane["items"][0]["status"] == "done" and lane["state"] == "queued"
@@ -40,7 +45,9 @@ def test_place_guards(env):
 def test_first_owner_survives_a_racing_place(env, monkeypatch):
     """Another place creates the lane for request one between our read and our write: the swap keeps theirs and adds ours."""
     from argparse import Namespace
+
     from fleet import config, ledger, store
+
     run(env, "ledger", "request", "one", "--name", "One", "--words", "w")
     run(env, "ledger", "request", "two", "--name", "Two", "--words", "w")
     st = store.open_store(config.load())
@@ -52,6 +59,7 @@ def test_first_owner_survives_a_racing_place(env, monkeypatch):
             run(env, "ledger", "place", "web", "--name", "Web", "--request", "one", "--item", "A|b")
             raise store.NotFound(name)
         return real_read(name)
+
     monkeypatch.setattr(st, "read", read)
     ledger.run(Namespace(c="place", lane="web", name="Web", request="two", item=["B|c"]), st)
     lane = json.loads(run(env, "ledger", "lane", "web").stdout)

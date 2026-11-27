@@ -16,9 +16,18 @@ def env(tmp_path, monkeypatch):
     sock = "fleet-test-%d" % os.getpid()
     cfg.write_text(
         '[store]\nbackend = "local"\npath = "%s"\n[lanes]\nhome = "%s"\ncommand = "sh -c \'sleep 600\' lane"\n'
-        'poll_seconds = 0.2\ntmux_socket = "%s"\n' % (tmp_path / "store", tmp_path / "lanes", sock))
-    e = dict(os.environ, HOME=str(home), FLEET_CONFIG=str(cfg), XDG_STATE_HOME=str(tmp_path / "state"),
-             PYTHONPATH=SRC, FLEET_LANE_SETTLE_S="1", FLEET_LANE_RETRY_S="3", FLEET_COORDINATOR="test")
+        'poll_seconds = 0.2\ntmux_socket = "%s"\n' % (tmp_path / "store", tmp_path / "lanes", sock)
+    )
+    e = dict(
+        os.environ,
+        HOME=str(home),
+        FLEET_CONFIG=str(cfg),
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        PYTHONPATH=SRC,
+        FLEET_LANE_SETTLE_S="1",
+        FLEET_LANE_RETRY_S="3",
+        FLEET_COORDINATOR="test",
+    )
     for k in ("TMUX", "FLEET_BUCKET", "FLEET_LEDGER_PREFIX", "FLEET_CREDENTIALS", "FLEET_STORE_BACKEND"):
         e.pop(k, None)
     for k, v in e.items():
@@ -36,4 +45,10 @@ def run(e, mod, *args, **kw):
 
 def popen(e, mod, *args):
     env = {k: v for k, v in e.items() if not k.startswith("_")}
-    return subprocess.Popen([sys.executable, "-m", "fleet." + mod, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return subprocess.Popen(
+        [sys.executable, "-m", "fleet." + mod, *args],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )

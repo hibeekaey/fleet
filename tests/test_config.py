@@ -2,9 +2,9 @@ import os
 import re
 
 import pytest
+from conftest import SRC
 
 from fleet import config
-from conftest import SRC, run
 
 
 def test_missing_bucket_is_a_clear_error(tmp_path, monkeypatch):
@@ -38,11 +38,14 @@ def test_file_then_env(tmp_path, monkeypatch):
 
 def test_example_config_has_every_key():
     import tomllib
+
     ex = tomllib.load(open(os.path.join(SRC, "fleet.example.toml"), "rb"))
     text = open(os.path.join(SRC, "fleet.example.toml")).read()
     for sec, keys in config.DEFAULTS.items():
         for k in keys:
-            assert k in ex.get(sec, {}) or re.search(r"#\s*%s\s*=" % k, text), "%s.%s missing from fleet.example.toml" % (sec, k)
+            assert k in ex.get(sec, {}) or re.search(r"#\s*%s\s*=" % k, text), (
+                "%s.%s missing from fleet.example.toml" % (sec, k)
+            )
 
 
 # Company-specific values: a literal bucket, an email, an owner ruling. Placeholders start with "example".
@@ -73,7 +76,9 @@ def test_no_owner_specific_values():
 
 
 def test_owner_guard_catches_values(tmp_path):
-    (tmp_path / "a.toml").write_text('bucket = "gs://acme-ledger"\nwho = "ops@acme.io"\nnote = "(owner, 1 Jan)"\nok = "gs://$B gs://example-x admin@example.invalid"\n')
+    (tmp_path / "a.toml").write_text(
+        'bucket = "gs://acme-ledger"\nwho = "ops@acme.io"\nnote = "(owner, 1 Jan)"\nok = "gs://$B gs://example-x admin@example.invalid"\n'
+    )
     hits, n = scan(str(tmp_path))
     assert n == 1 and len(hits) == 3, hits
 

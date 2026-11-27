@@ -2,6 +2,7 @@
 
 python -m fleet.claude_hook_setup --settings FILE --command CMD (--add | --remove)
 Prints "changed" or "unchanged". A settings file that is not a JSON object is left alone (exit 2)."""
+
 import argparse
 import json
 import os

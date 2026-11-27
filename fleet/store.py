@@ -3,6 +3,7 @@
 gcs: a Cloud Storage bucket (shared across machines). local: a folder (one machine; tests and trials).
 The configured store.path is resolved once (it may itself be a link the operator chose); no link below it is followed.
 A generation of 0 on write means the object must not exist yet."""
+
 import errno
 import fcntl
 import hashlib
@@ -35,8 +36,8 @@ class ReadOnly:
 
 class GCS:
     def __init__(self, bucket, prefix, credentials=""):
-        from google.cloud import storage
         from google.api_core import exceptions as gx
+        from google.cloud import storage
 
         self._gx = gx
         client = storage.Client.from_service_account_json(credentials) if credentials else storage.Client()
@@ -48,19 +49,20 @@ class GCS:
         try:
             data = bl.download_as_bytes()
         except self._gx.NotFound:
-            raise NotFound(name)
+            raise NotFound(name) from None
         return json.loads(data), bl.generation
 
     def write(self, name, obj, gen):
         try:
             self.b.blob(self.prefix + name).upload_from_string(
-                json.dumps(obj, indent=1), content_type="application/json", if_generation_match=gen)
+                json.dumps(obj, indent=1), content_type="application/json", if_generation_match=gen
+            )
         except self._gx.PreconditionFailed:
-            raise Conflict(name)
+            raise Conflict(name) from None
 
     def list(self, prefix, children=True):
         it = self.b.list_blobs(prefix=self.prefix + prefix, delimiter="/" if children else None)
-        return sorted(bl.name[len(self.prefix):] for bl in it)
+        return sorted(bl.name[len(self.prefix) :] for bl in it)
 
 
 class Local:
@@ -95,8 +97,10 @@ class Local:
                 try:
                     nfd = os.open(part, flags, dir_fd=fd)
                 except OSError as e:
-                    if e.errno == errno.ELOOP or (e.errno == errno.ENOTDIR and os.path.islink(os.path.join(self.base, *parts[:i + 1]))):
-                        raise ValueError("symlink in the store: %r" % name)
+                    if e.errno == errno.ELOOP or (
+                        e.errno == errno.ENOTDIR and os.path.islink(os.path.join(self.base, *parts[: i + 1]))
+                    ):
+                        raise ValueError("symlink in the store: %r" % name) from None
                     raise
                 os.close(fd)
                 fd = nfd
@@ -114,7 +118,7 @@ class Local:
             with os.fdopen(self._open(name), "rb") as f:
                 data = f.read()
         except FileNotFoundError:
-            raise NotFound(name)
+            raise NotFound(name) from None
         return json.loads(data), self._gen(data)
 
     def write(self, name, obj, gen):
@@ -144,12 +148,19 @@ class Local:
         try:
             if children:
                 with os.scandir(fd) as it:
-                    out = [os.path.join(prefix, e.name) for e in it if e.is_file(follow_symlinks=False) and ".tmp" not in e.name]
+                    out = [
+                        os.path.join(prefix, e.name)
+                        for e in it
+                        if e.is_file(follow_symlinks=False) and ".tmp" not in e.name
+                    ]
             else:
                 pre = prefix.strip("/")
                 for d, _, files, dfd in os.fwalk(".", dir_fd=fd, follow_symlinks=False):
-                    out += [os.path.normpath(os.path.join(pre, d, n)) for n in files
-                            if ".tmp" not in n and stat.S_ISREG(os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode)]
+                    out += [
+                        os.path.normpath(os.path.join(pre, d, n))
+                        for n in files
+                        if ".tmp" not in n and stat.S_ISREG(os.stat(n, dir_fd=dfd, follow_symlinks=False).st_mode)
+                    ]
         finally:
             os.close(fd)
         return sorted(out)
