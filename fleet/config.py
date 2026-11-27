@@ -12,7 +12,8 @@ DEFAULT_PROMPT = (
     "Request words: {request_words}. Your items are in the ledger: run `fleet-ledger lane {lane_slug}` and update each with "
     "`fleet-ledger item {lane_slug} <title> --status doing|done|blocked --verdict <text>`. "
     "Before you mark an item done, check the work against its done-when, and run any verifier set up on this machine on it. "
-    "If you are blocked, run `fleet-ledger ask {lane_slug} <text> --item <title>`. "
+    "Whenever you wait on the coordinator for anything, run `fleet-ledger ask {lane_slug} <what you need>` "
+    "(add --item <title> when it blocks that item); a wait written only in a verdict reaches no one. "
     "New messages from the coordinator are typed into this session."
 )
 

@@ -438,3 +438,24 @@ def test_no_stall_check_right_after_an_idle_lane_gets_a_message(env):
     w.woke["a"] -= 120
     w.stage()
     assert len(typed) == 1
+
+
+def test_coord_watch_wakes_on_a_wait_written_in_a_verdict(env):
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y", "--item", "z|q")
+    assert run(env, "coord_watch", "--once").stdout == ""
+    run(env, "ledger", "item", "a", "x", "--status", "doing", "--verdict", "Built; waiting on the coordinator's install")
+    r = run(env, "coord_watch", "--once")
+    assert r.stdout.strip() == "WAITING a | x | Built; waiting on the coordinator's install"
+    assert run(env, "coord_watch", "--once").stdout == "", "reported once"
+    run(env, "ledger", "item", "a", "x", "--status", "doing", "--verdict", "Still needs the coordinator to install it")
+    assert run(env, "coord_watch", "--once").stdout.startswith("WAITING a | x | Still needs"), "a changed wait is reported again"
+    run(env, "ledger", "item", "a", "z", "--status", "done", "--verdict", "done; waiting on the coordinator was resolved")
+    assert "WAITING a | z" not in run(env, "coord_watch", "--once").stdout, "done items are not waits"
+
+
+def test_default_prompt_tells_a_lane_to_ask_when_it_waits():
+    from fleet import config
+    p = config.DEFAULT_PROMPT.format(lane_name="L", lane_slug="lane-x", request_name="R", request_words="W")
+    assert "wait on the coordinator" in p and "`fleet-ledger ask lane-x <what you need>`" in p
+    assert "only in a verdict" in p

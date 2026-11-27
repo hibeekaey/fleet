@@ -4,6 +4,7 @@ Run it under the coordinator session's monitor, so each printed line wakes the c
 Reads the ledger every --poll seconds and prints one line per new event:
   MSG <lane> <kind> | words             a lane wrote messages/*-lane.json (question, blocked, stalled)
   BLOCKED <lane> | item | verdict       an item turned blocked or says NEED FROM COORDINATOR (again if the verdict changes)
+  WAITING <lane> | item | verdict       an open item whose verdict says it waits on the coordinator (again if it changes)
   DONE <lane>                           every item of the lane is done
   CLEARED <lane>                        the lane was cleared
   NOPROGRESS <lane> <min> | open items  running with open items and no item change for --stall minutes (once per period)
@@ -12,6 +13,7 @@ The state file (default: coord-watch.json in the state folder) records what was 
 not repeat events; an event is recorded right after it is printed. One run per state file at a time."""
 import argparse
 import fcntl
+import re
 import hashlib
 import json
 import os
@@ -20,6 +22,9 @@ import time
 
 from . import config
 from .store import NotFound, open_store
+
+
+WAITS = re.compile(r"\b(wait(s|ing)?\s+(on|for)\s+(the\s+)?coordinator|needs?\s+(the\s+)?coordinator|coordinator\s+(to|must|should)\s)", re.I)
 
 
 def load_state(path):
@@ -70,12 +75,17 @@ def scan(st, S, stall_s, say, save=lambda: None, t=None):
         for i in items:
             v = i.get("verdict") or ""
             if i.get("status") == "blocked" or "NEED FROM COORDINATOR" in v:
-                k = "%s|%s|%s" % (slug, i.get("title"), hashlib.sha1(v.encode()).hexdigest()[:10])
-                if k not in blk:
-                    say("BLOCKED %s | %s | %s" % (slug, i.get("title"), v[:400]))
-                    blk.add(k)
-                    S["blocked"].append(k)
-                    save()
+                kind = "BLOCKED"
+            elif i.get("status") != "done" and WAITS.search(v):
+                kind = "WAITING"
+            else:
+                continue
+            k = "%s|%s|%s" % (slug, i.get("title"), hashlib.sha1(v.encode()).hexdigest()[:10])
+            if k not in blk:
+                say("%s %s | %s | %s" % (kind, slug, i.get("title"), v[:400]))
+                blk.add(k)
+                S["blocked"].append(k)
+                save()
         L = S["lanes"].setdefault(slug, {})
         dig = hashlib.sha1(json.dumps(items, sort_keys=True).encode()).hexdigest()
         if L.get("dig") != dig:
