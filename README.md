@@ -30,6 +30,16 @@ cp fleet.example.toml fleet.toml   # fill it in
 
 Read [docs/ADOPTING.md](docs/ADOPTING.md) for the parts, prerequisites, config and first request.
 
+## Across machines
+
+The fleet is multi-machine: any number of coordinator machines (role `coordinator`, one also `map`) and lane machines (role `lanes`, Linux VMs the package does not create; usually one). Every machine installs this package with its own `fleet.toml`, and all name the same `store.bucket` and `store.prefix`; the usual setup is one coordinator machine and one lane VM.
+
+The VM reads the bucket with an attached service account (no key file) or a key copied to it once with a secure copy, never through the bucket or a repository; then run `claude` and `/login` on it.
+
+The machines never connect to each other: they meet only through the bucket, where coordinators write requests and the VM's watcher starts the lanes, which write their progress back. No coordinator is given or discovers the VM's address; ssh to the VM is needed only to watch a lane: `ssh vm -t tmux attach -t lane-<slug>`.
+
+A lane runs on one machine only: the first lane machine to write its `host` into the lane starts it, and only `fleet-ledger set <lane> --host <id>` moves it. Full steps are in [docs/ADOPTING.md](docs/ADOPTING.md#across-machines).
+
 ## Commands
 
 | Command | What it does |

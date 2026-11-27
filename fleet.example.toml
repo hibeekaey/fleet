@@ -14,6 +14,7 @@ command = "claude --model opus --effort medium --permission-mode bypassPermissio
 idle_days = 3              # a lane idle this long is cleared
 poll_seconds = 10
 tmux_socket = ""           # empty uses the default tmux server
+host = ""                  # this machine's id in the ledger; empty uses the hostname. A lane runs only on the host it names
 # prompt = "..."           # lane start prompt; placeholders {lane_name} {lane_slug} {request_name} {request_words}
 stall_minutes = 30         # a running lane with open items and no activity this long gets a status check typed in
 # stall_message = "..."    # that status check; placeholder {minutes}

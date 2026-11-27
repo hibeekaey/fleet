@@ -10,7 +10,7 @@ N=fleet-clean-$$; NET=$N-net; IMG=fleet-clean-machine:test
 FAILS=0; PASSES=0
 pass() { PASSES=$((PASSES + 1)); echo "PASS $*"; }
 fail() { FAILS=$((FAILS + 1)); echo "FAIL $*"; }
-cleanup() { docker rm -f "$N" "$N-gcs" >/dev/null 2>&1; docker network rm "$NET" >/dev/null 2>&1; }
+cleanup() { docker rm -f "$N" "$N-coord" "$N-gcs" >/dev/null 2>&1; docker network rm "$NET" "$NET-coord" >/dev/null 2>&1; rm -rf "${KEYDIR:-/nonexistent}"; }
 trap cleanup EXIT
 [ -f "$PKG/install.sh" ] && [ -f "$PKG/pyproject.toml" ] || { echo "no package at $PKG" >&2; exit 1; }
 
@@ -272,6 +272,35 @@ M0=$(U "grep -c MUTATE /var/lib/gstub/calls.log"); C0=$(U "md5sum ~/.config/flee
 OUT=$(U "~/fleet-pkg/install.sh --config ~/mars.toml" 2>&1); RC=$?; echo "$OUT" | tail -1 | sed 's/^/   | /'
 [ $RC = 1 ] && echo "$OUT" | grep -qF "could not create gs://example-fleet-bucket-two" && pass "refused location stops the install" || fail "refused location: exit $RC"
 [ "$(U "grep -c MUTATE /var/lib/gstub/calls.log")" = "$M0" ] && [ "$(U "md5sum ~/.config/fleet/fleet.toml; ls -A ~/.config/fleet ~/.local/share/uv/tools")" = "$C0" ] && pass "nothing changed before the refusal" || fail "something changed before the refused location"
+
+echo "== 12. two machines: a coordinator machine and the lane VM meet only through the bucket"
+# the coordinator container is on its own network, which reaches the bucket but not the lane VM
+docker network create "$NET-coord" >/dev/null && docker network connect --alias fake-gcs "$NET-coord" "$N-gcs" || fail "could not make the coordinator network"
+docker run -d --name "$N-coord" --network "$NET-coord" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+  --tmpfs /run --tmpfs /run/lock "$IMG" >/dev/null || fail "could not start the coordinator machine"
+for _ in $(seq 60); do docker exec "$N-coord" systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break; sleep 1; done
+C() { docker exec -i "$N-coord" su - fleet -c "export STORAGE_EMULATOR_HOST=http://fake-gcs:4443 PATH=\$HOME/.local/bin:\$PATH; $1"; }
+docker exec "$N-coord" getent hosts "$N" >/dev/null 2>&1 && fail "the coordinator machine can reach the lane VM" || pass "the coordinator machine cannot even look up the lane VM (separate network)"
+# the key travels once, from the operator, never over a link between the machines
+KEYDIR=$(mktemp -d); docker cp "$N:/home/fleet/.config/fleet/key.json" "$KEYDIR/key.json" >/dev/null
+docker exec "$N-coord" mkdir -p /home/fleet/.config/fleet && docker cp "$KEYDIR/key.json" "$N-coord:/home/fleet/.config/fleet/key.json" >/dev/null; rm -rf "$KEYDIR"
+docker cp "$PKG" "$N-coord:/home/fleet/fleet-pkg" && docker exec "$N-coord" chown -R fleet:fleet /home/fleet && docker exec "$N-coord" chmod 600 /home/fleet/.config/fleet/key.json
+C "cat > ~/coord.toml" <<'COORD'
+[store]
+backend = "gcs"
+bucket = "example-fleet-bucket"
+credentials = "~/.config/fleet/key.json"
+[install]
+roles = ["coordinator"]
+manage_cloud = false
+COORD
+OUT=$(C "~/fleet-pkg/install.sh --config ~/coord.toml" 2>&1); RC=$?; echo "$OUT" | tail -3 | sed 's/^/   | /'
+[ $RC = 0 ] && pass "coordinator machine installs with roles = [coordinator] and the same bucket" || fail "coordinator machine install exit $RC"
+C "fleet-ledger request two --name 'Two machines' --words 'placed on the coordinator machine' && fleet-ledger place two-lane --name 'Two-machine lane' --request two --item 'first|the lane VM answered'" || fail "coordinator could not place the request"
+GOT=""; for _ in $(seq 60); do C "fleet-ledger lane two-lane" 2>/dev/null | grep -q '"verdict": "reached by lane two-lane"' && { GOT=1; break; }; sleep 2; done
+[ -n "$GOT" ] && pass "a request placed on the coordinator machine was answered by a lane on the lane VM" || fail "the lane VM never answered the coordinator machine"
+U "tmux has-session -t =lane-two-lane" && pass "the lane runs in tmux on the lane VM (ssh vm -t tmux attach -t lane-two-lane to watch it)" || fail "no lane session on the lane VM"
+C "! systemctl --user is-active -q fleet-lane-watch" && pass "the coordinator machine runs no lane watcher" || fail "a lane watcher runs on the coordinator machine"
 
 echo "RESULT $PASSES passed, $FAILS failed"
 [ $FAILS = 0 ] || exit 3

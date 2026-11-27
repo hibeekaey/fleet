@@ -84,9 +84,10 @@ class Map:
                     cls(i.get("status"), ITEM_STATES, "todo"), GL[cls(i.get("status"), ITEM_STATES, "todo")], esc(i.get("title")),
                     "<span class=v>%s</span>" % esc(str(i.get("verdict"))[:200]) if i.get("verdict") else "") for i in items)
                 rows.append("<details class='lane %s' data-s='%s'><summary><div class=top><span class=caret></span><span class=name>%s</span>"
-                            "<span class='chip %s'><i></i>%s</span><span class=when>%d of %d done · %s</span></div>"
+                            "<span class='chip %s'><i></i>%s</span><span class=when>%s%d of %d done · %s</span></div>"
                             "<div class=bar><div style='width:%d%%'></div></div></summary><ul>%s</ul></details>" % (
-                                st, esc(s), esc(l.get("name", s)), st, st.title(), done, len(items),
+                                st, esc(s), esc(l.get("name", s)), st, st.title(),
+                                "on %s · " % esc(l["host"]) if l.get("host") else "", done, len(items),
                                 esc(ago(l.get("last_active", "")) or fmt(l.get("last_active", ""))), pct, li))
             out.append("<section class=req><h2>%s</h2><p class=words>%s</p>%s</section>" % (
                 esc(r.get("name")), esc(str(r.get("words", ""))[:300]), "".join(rows) or "<p class=words>No lanes yet</p>"))

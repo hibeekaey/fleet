@@ -28,7 +28,7 @@ The fleet runs coding agents as long-lived **lanes** on one machine, fed by peop
 
 ## Install
 
-Run this on every machine, with that machine's roles in `install.roles`. One machine can hold all three: `roles = ["coordinator", "lanes", "map"]`. At least one machine needs `lanes`, or requests are never picked up.
+Run this on every machine, with that machine's roles in `install.roles`. One machine can hold all three: `roles = ["coordinator", "lanes", "map"]`. At least one machine has `lanes`, or requests are never picked up; each lane then runs on one machine only (see Across machines).
 
 ```sh
 cd fleet                                   # the fleet package folder
@@ -66,6 +66,7 @@ The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer 
 | `lanes.idle_days` | `3` | A lane idle this long is cleared |
 | `lanes.poll_seconds` | `10` | How often the watcher reads the ledger |
 | `lanes.prompt` | built in | Start prompt; placeholders `{lane_name} {lane_slug} {request_name} {request_words}` |
+| `lanes.host` | the hostname | This machine's id in the ledger; a lane runs only on the machine it names |
 | `lanes.stall_minutes` | `30` | A running lane with open items and nothing new this long (no pane activity, message, move to running or watcher restart) gets a status check typed in, and the coordinators get a `stalled` message; `0` turns it off |
 | `lanes.stall_message` | built in | That status check; placeholder `{minutes}` |
 | `map.bind`, `map.port` | `127.0.0.1`, `4310` | Where the lane map listens; any address other than loopback needs `map.token` |
@@ -86,6 +87,29 @@ fleet-ledger send hello-readme "Add a second line that says goodbye"
 ```
 
 Open the lane map at `http://127.0.0.1:4310` to watch it, and attach to the agent itself with `tmux attach -t lane-hello-readme`.
+
+## Across machines
+
+The fleet is multi-machine. Every machine installs the same package with its own `fleet.toml`, and all of them name the same `store.bucket` and `store.prefix` (together, the ledger):
+
+- **Coordinator machines**, any number: each person's machine with roles `["coordinator"]` (add `"map"` on the one that serves the lane map). Several people can coordinate at once.
+- **Lane machines**: Linux VMs with systemd and role `["lanes"]`; the usual setup has one. The package does not create them; for example a cloud VM with 4 to 8 vCPU and 16 GB for a handful of lanes.
+
+A lane runs on one machine only. Each lane machine has an id (`lanes.host`, default its hostname). Before a watcher starts a queued lane it writes its id into the lane as `host`, under a condition that fails if another machine wrote first, so when two lane machines see the same new lane exactly one starts it. A watcher never starts, feeds or clears a lane another machine holds, and nothing moves a lane on its own: if a lane machine is gone for good, move its lanes by hand with `fleet-ledger set <lane> --host <other id>` (stop the old session first if that machine still runs it). The lane map shows each lane's machine.
+
+Worked example, one coordinator machine and one lane VM:
+
+| | Coordinator machine | Lane VM |
+| --- | --- | --- |
+| `store.bucket`, `store.prefix` | the same | the same |
+| `store.credentials` | a key file, or empty for Application Default Credentials | empty on a cloud VM with an attached service account, or a key file |
+| `[install] roles` | `["coordinator", "map"]` | `["lanes"]` |
+| `[map]` | `bind = "0.0.0.0"` and a `token` if you open the map from another computer | not needed |
+| After `install.sh` | mark coordinator sessions (below) | `claude`, then `/login` as the account lanes should use; the install exits 4 until you do |
+
+Getting the key to the VM: best, attach the service account to the VM and leave `store.credentials` empty, so no key file exists; otherwise copy the key once from your own computer with a secure copy (for example `gcloud compute scp key.json vm:~/.config/fleet/key.json`, then `chmod 600` on the VM), never through the bucket, a repository or the package.
+
+The machines never connect to each other. They meet only through the bucket: coordinators write requests, lanes and messages there, the lane VM's watcher reads them and starts the lanes, and the lanes write their progress back. No machine needs another's address and no port is opened between them. You need ssh to the VM only to watch a lane at work: `ssh vm -t tmux attach -t lane-<slug>` (detach with Ctrl-b d; the lane keeps running).
 
 ## Making a session a coordinator
 

@@ -6,7 +6,7 @@
                                               request's name and words when they come from another request);
                                               a title already in the lane with another done-when is refused
   send LANE TEXT                              message to a running lane (inbox)
-  set LANE --state queued|running|idle|cleared
+  set LANE [--state queued|running|idle|cleared] [--host ID]   change a lane's state, or move it to machine ID by hand
   show                                        requests, lanes, state
   lane LANE                                   print one lane record as JSON
   item LANE TITLE --status todo|doing|done|blocked [--verdict V]   update an item
@@ -39,7 +39,7 @@ def parser():
     x = sp.add_parser("request"); x.add_argument("slug", type=slug); x.add_argument("--name", required=True); x.add_argument("--words", required=True)
     x = sp.add_parser("place"); x.add_argument("lane", type=slug); x.add_argument("--name", required=True); x.add_argument("--request", required=True, type=slug); x.add_argument("--item", action="append", default=[])
     x = sp.add_parser("send"); x.add_argument("lane", type=slug); x.add_argument("text")
-    x = sp.add_parser("set"); x.add_argument("lane", type=slug); x.add_argument("--state", required=True, choices=["queued", "running", "idle", "cleared"])
+    x = sp.add_parser("set"); x.add_argument("lane", type=slug); x.add_argument("--state", choices=["queued", "running", "idle", "cleared"]); x.add_argument("--host")
     sp.add_parser("show")
     x = sp.add_parser("lane"); x.add_argument("lane", type=slug)
     x = sp.add_parser("item"); x.add_argument("lane", type=slug); x.add_argument("title"); x.add_argument("--status", required=True, choices=["todo", "doing", "done", "blocked"]); x.add_argument("--verdict", default="")
@@ -148,7 +148,20 @@ def run(g, st):
             sys.exit("fleet-ledger: no lane %s" % g.lane)
         st.write("lanes/%s/inbox/%s-%s.json" % (g.lane, stamp(), w), {"at": now(), "from": w, "text": g.text}, 0)
     elif g.c == "set":
-        if update(st, "lanes/%s.json" % g.lane, lambda c: dict(c, state=g.state, last_active=now())) is None:
+        if not g.state and g.host is None:
+            sys.exit("fleet-ledger: set needs --state, --host or both")
+        if g.host is not None and g.host and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$", g.host):
+            sys.exit("fleet-ledger: --host %r is not a machine id (letters, digits, dot, dash, underscore)" % g.host)
+
+        def f(c):
+            c = dict(c, last_active=now())
+            if g.state:
+                c["state"] = g.state
+            if g.host is not None:
+                c["host"] = g.host  # empty releases the lane to whichever watcher claims it first
+                c["session"] = ""
+            return c
+        if update(st, "lanes/%s.json" % g.lane, f) is None:
             sys.exit("fleet-ledger: no lane %s" % g.lane)
     elif g.c == "lane":
         try:

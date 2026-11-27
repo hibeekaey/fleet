@@ -459,3 +459,88 @@ def test_default_prompt_tells_a_lane_to_ask_when_it_waits():
     p = config.DEFAULT_PROMPT.format(lane_name="L", lane_slug="lane-x", request_name="R", request_words="W")
     assert "wait on the coordinator" in p and "`fleet-ledger ask lane-x <what you need>`" in p
     assert "only in a verdict" in p
+
+
+def started(calls):
+    return [a for a in calls if a and a[0] == "new-session"]
+
+
+def host_watcher(env, host):
+    from fleet import config, lane_watch
+    cfg = config.load()
+    cfg["lanes"]["host"] = host
+    w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+    calls, alive = [], set()
+
+    def tm(*a, **k):
+        calls.append(a)
+        if a[0] == "has-session":
+            return SimpleNamespace(returncode=0 if a[-1].lstrip("=") in alive else 1, stdout="", stderr="")
+        if a[0] == "new-session":
+            alive.add(a[a.index("-s") + 1])
+        if a[0] == "display-message":
+            return SimpleNamespace(returncode=0, stdout=str(int(time.time())), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    w.tm, w.calls, w.alive_set = tm, calls, alive
+    return w
+
+
+def test_two_watchers_race_for_one_lane_and_exactly_one_starts_it(env, monkeypatch):
+    from fleet import lane_watch
+    monkeypatch.setattr(lane_watch, "START_CHECK_S", 0)
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    one, two = host_watcher(env, "vm-one"), host_watcher(env, "vm-two")
+    real_write, raced = two.st.write, []
+
+    def write(name, obj, gen):  # vm-one claims the lane between vm-two's read and its write
+        if name == "lanes/a.json" and not raced:
+            raced.append(1)
+            one.stage()
+        return real_write(name, obj, gen)
+    two.st.write = write
+    two.stage()
+    assert len(started(one.calls)) + len(started(two.calls)) == 1
+    assert len(started(one.calls)) == 1 and lane(env, "a")["host"] == "vm-one"
+    two.tried.clear()
+    two.stage()
+    assert started(two.calls) == [], "the other machine never starts it later either"
+
+
+def test_a_lane_on_another_host_is_never_started_fed_or_cleared(env):
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--host", "vm-one", "--state", "running")
+    run(env, "ledger", "send", "a", "hello")
+    two = host_watcher(env, "vm-two")
+    two.alive_set.add("lane-a")
+    two.idle_s = -1
+    two.stage()
+    assert [a for a in two.calls if a[0] in ("new-session", "send-keys", "kill-session")] == []
+    assert lane(env, "a")["state"] == "running" and lane(env, "a")["host"] == "vm-one"
+
+
+def test_a_live_lane_without_a_host_is_adopted_and_set_moves_it(env):
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--state", "running")
+    one = host_watcher(env, "vm-one")
+    one.alive_set.add("lane-a")
+    one.stage()
+    assert lane(env, "a")["host"] == "vm-one" and started(one.calls) == []
+    r = run(env, "ledger", "set", "a", "--host", "vm-two")
+    assert r.returncode == 0 and lane(env, "a")["host"] == "vm-two"
+    assert run(env, "ledger", "set", "a").returncode != 0
+    assert run(env, "ledger", "set", "a", "--host", "bad host").returncode != 0
+    two = host_watcher(env, "vm-two")
+    two.stage()
+    assert len(started(two.calls)) == 1
+
+
+def test_the_map_shows_each_lane_machine(env):
+    from fleet import config, ledger_map
+    from fleet.store import open_store
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--host", "vm-one")
+    assert "on vm-one · " in ledger_map.Map(open_store(config.load(), readonly=True)).page()

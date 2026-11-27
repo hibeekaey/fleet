@@ -14,7 +14,9 @@ A running lane with open items and nothing new for lanes.stall_minutes (no pane 
 or watcher start in that time) gets lanes.stall_message typed in
 (once per period) and a stalled message in the ledger for the coordinators.
 
-Run the watcher on one machine only (the lanes live in that machine's tmux).
+A lane runs on one machine only: a watcher writes its host (lanes.host, default the hostname) into the lane under a
+generation-match condition before it starts the lane, and never starts, feeds or clears a lane another host holds;
+there is no automatic takeover (fleet-ledger set LANE --host ID moves a lane by hand). One watcher per machine.
 Restart-safe: one watcher per lane home (a lock in lanes.home), lane sessions are found by name
 so a restarted watcher adopts them instead of starting them again, and the delivery record and
 start attempts are written atomically after every change. --once runs one pass and exits 1 if it failed; 30 failed passes in a row stop the
@@ -26,6 +28,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -75,6 +78,7 @@ class Watcher:
         self.idle_s, self.poll = float(L["idle_days"]) * 86400, float(L["poll_seconds"])
         self.sock = ["-L", L["tmux_socket"]] if L["tmux_socket"] else []
         self.stall_s, self.stall_msg, self.nudged = float(L["stall_minutes"]) * 60, L["stall_message"], {}
+        self.host = L["host"] or socket.gethostname()
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
         self.prefix = cfg["store"]["prefix"]
@@ -250,6 +254,24 @@ class Watcher:
         if self.errors:
             raise RuntimeError("%d lane start or delivery failure(s) this pass" % self.errors)
 
+    def claim(self, name):
+        """Writes this machine as the lane's host under a generation-match condition. True when the lane is ours."""
+        def f(c):
+            if c.get("host") == self.host:
+                return None
+            if c.get("host"):
+                raise LookupError(c["host"])
+            return dict(c, host=self.host)
+        try:
+            update(self.st, name, f)
+        except LookupError as e:
+            print(now(), "lane", name, "belongs to", e.args[0], file=sys.stderr, flush=True)
+            return False
+        try:
+            return self.st.read(name)[0].get("host") == self.host
+        except NotFound:
+            return False
+
     def _stage(self):
         for name in self.st.list("lanes/"):
             if not name.endswith(".json"):
@@ -259,14 +281,21 @@ class Watcher:
             except NotFound:
                 continue
             slug = lane["slug"]
+            if lane.get("host") and lane["host"] != self.host:
+                continue  # another machine runs this lane; it moves only by hand (fleet-ledger set --host)
             n, s = "lane-" + slug, lane.get("state", "queued")
             live = self.alive(n)
             if s in ("queued", "running") and not live:
                 if time.time() - self.tried.get(slug, 0) > START_RETRY_S:
                     self.tried[slug] = time.time()
                     atomic_json(self.tried_path, self.tried)
-                    self.start(lane)
+                    if self.claim(name):
+                        self.start(lane)
             elif live and s in ("queued", "running", "idle"):
+                if not lane.get("host") and not self.claim(name):
+                    print(now(), n, "runs here but the ledger gives the lane to another machine", file=sys.stderr, flush=True)
+                    self.errors += 1
+                    continue
                 self.mark_started(slug)
                 got = self.deliver(slug)
                 act = self.tmux_time(n, "#{session_activity}")
