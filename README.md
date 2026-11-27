@@ -20,6 +20,8 @@ People write requests into a shared ledger; one machine runs a long-running Clau
 | 8 | Coordinator | Source control | The coordinator pulls lane branches for review; releases stay with the person. |
 | 9 | Lane session | Subagents and verifier | The lane starts subagents and calls the verifier on its own results. |
 
+The design, its merits and its limits are set out in the white paper, [A Centralized Working Brain for Distributed Agent Work](docs/whitepaper.pdf).
+
 ## Install
 
 ```sh
