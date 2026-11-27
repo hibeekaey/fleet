@@ -1,0 +1,107 @@
+# Adopting the fleet
+
+The fleet runs coding agents as long-lived **lanes** on one machine, fed by people who write **requests** into a shared **ledger**. Nothing in the package names a company, project, bucket or account: everything comes from one config file.
+
+## How it fits together
+
+| Part | What it is | Where it runs |
+| --- | --- | --- |
+| Ledger | JSON files in a Cloud Storage bucket (or a local folder for a one-machine trial): messages, requests, lanes and their items | The bucket |
+| Coordinator | Any person's terminal session that writes requests and lane items with `fleet-ledger` | Any machine with the config file |
+| Lane watcher | `fleet-lane-watch`: starts one agent session per lane with work, types new messages into it, clears a lane idle for `idle_days` | The lane machine, as a user service |
+| Lane | A long-running Claude Code chat in tmux (`lane-<slug>`), working in `~/lanes/<slug>/`; it reads its items, does the work, and reports each item's status and verdict back to the ledger | The lane machine |
+| Lane map | `fleet-ledger-map`: a read-only web page of requests, lanes and items; each lane folds open to show its items | Any machine, port 4310 |
+| Coordinator watch | `fleet-coord-watch`: prints one line per event (a lane message, a blocked item, a finished or cleared lane, a lane with no item progress for 45 minutes); run it under the coordinator session's Monitor tool so each line wakes the coordinator | A coordinator's machine |
+| Coordinator hook | `fleet-coord-hook`: a Claude Code hook the installer adds for the `coordinator` role; in a session marked as a coordinator it tells the session to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires | A coordinator's machine |
+
+## Prerequisites
+
+| Need | Why |
+| --- | --- |
+| Linux, run as a normal user (not root) with `curl` | The installer fetches `uv` and, when missing, Python and Claude Code from their official installers |
+| `tmux`, or passwordless `sudo` (`sudo -n`) with apt or dnf, on a lane machine | The installer adds `tmux` itself only when it can run `sudo` without a password |
+| systemd user services, on a lane or map machine | The watcher and the map run as user units; the installer turns on linger so they survive logout |
+| Claude Code signed in with a full `claude` then `/login`, on the lane machine | Lanes are Claude Code chats; a `setup-token` token carries no claude.ai connectors |
+| Codex CLI or another verifier, signed in (optional) | The built-in prompt tells lanes to check each item against its done-when and run any verifier set up on the machine; name yours in `lanes.prompt` to be specific |
+| For `install.manage_cloud = true`: a Google Cloud project and `gcloud auth login` as someone who can create buckets and service accounts | The installer creates the bucket, the retention rule, the service accounts and their keys |
+| Store credentials: `store.credentials` set to a key path (for example `~/.config/fleet/key.json`; with `manage_cloud` the installer writes the key there), or Application Default Credentials (`gcloud auth application-default login`, or a cloud VM with an attached service account) | `gcloud auth login` alone does not give the tools credentials |
+
+## Install
+
+Run this on every machine, with that machine's roles in `install.roles`. One machine can hold all three: `roles = ["coordinator", "lanes", "map"]`. At least one machine needs `lanes`, or requests are never picked up.
+
+```sh
+cd fleet                                   # the fleet package folder
+cp fleet.example.toml fleet.toml           # fill in store.bucket and the [install] section
+./install.sh --config fleet.toml --check   # validate only; changes nothing
+./install.sh --config fleet.toml
+```
+
+The installer reads and checks the whole config, the prerequisites it can check without changing anything and your Claude Code settings file, and lists each problem by name (exit 2). Then, in order: it turns on linger if a lane or map machine needs it (the one prerequisite it can only prove by doing), creates the cloud resources if asked, installs `tmux` and the tools, proves the tools can read the store with your config, and only then copies the config to `~/.config/fleet/fleet.toml` (mode 600), adds the coordinator hook and writes and starts the user services for the machine's roles. A step that fails stops the install (exit 1). On a lane machine it then checks that Claude Code is signed in; if not, everything is installed but it exits 4 and says to run `claude` and `/login`. Running it again reports `0 change(s)`. `--skip-cloud` leaves cloud resources alone; `--cloud-only` creates the cloud resources and installs the config, but no tools or services, and does not prove the store readable (the next full install does).
+
+The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer says to add it to `PATH`, add it to your shell profile and open a new shell before the next step.
+
+## The config file
+
+`~/.config/fleet/fleet.toml` (or `$FLEET_CONFIG`). Only `store.bucket` is required for Cloud Storage.
+
+| `[install]` key (read by the installer only) | Default | Meaning |
+| --- | --- | --- |
+| `roles` | `["coordinator"]` (the example: all three) | Any of `coordinator` (the `fleet-ledger` command), `lanes` (watcher and tmux), `map` (lane map service) |
+| `manage_cloud` | `false` | `true`: the installer creates the bucket, rule, accounts and keys with `gcloud`; `false`: they exist already (for example, your IaC owns them) |
+| `project`, `location` | `""`, `US` | Google Cloud project that owns the bucket (required when `manage_cloud`), and bucket location |
+| `service_account` | `fleet-agent` | Read and write on the bucket; its key goes to `store.credentials` |
+| `map_service_account` | `""` | Read-only account for the map; its key goes to `map.credentials`; required for the `map` role when `manage_cloud` |
+| `retention_days` | `1` | `meta/` and `logs/` in the bucket are deleted this many days after they are written; the ledger is never touched |
+
+| Tool key | Default | Meaning |
+| --- | --- | --- |
+| `store.backend` | `gcs` | `gcs` for a shared bucket, `local` for a one-machine trial |
+| `store.bucket` | (required for gcs) | Bucket that holds the ledger |
+| `store.prefix` | `ledger/` | Folder inside the bucket |
+| `store.credentials` | Application Default Credentials | Service-account key file; keep it out of git |
+| `store.path` | (required for local) | Ledger folder for the local backend |
+| `lanes.home` | `~/lanes` | One working folder per lane |
+| `lanes.command` | `claude --model opus --effort medium --permission-mode bypassPermissions` | The agent each lane runs |
+| `lanes.idle_days` | `3` | A lane idle this long is cleared |
+| `lanes.poll_seconds` | `10` | How often the watcher reads the ledger |
+| `lanes.prompt` | built in | Start prompt; placeholders `{lane_name} {lane_slug} {request_name} {request_words}` |
+| `lanes.stall_minutes` | `30` | A running lane with open items and nothing new this long (no pane activity, message, move to running or watcher restart) gets a status check typed in, and the coordinators get a `stalled` message; `0` turns it off |
+| `lanes.stall_message` | built in | That status check; placeholder `{minutes}` |
+| `map.bind`, `map.port` | `127.0.0.1`, `4310` | Where the lane map listens; any address other than loopback needs `map.token` |
+| `map.credentials` | `store.credentials` | A read-only key for the map |
+| `map.token` | `""` | Required off loopback (serve it behind TLS); send `Authorization: Bearer <token>` or open the map once with `?token=<token>`, which leaves a cookie so the plain address works in that browser |
+
+Most tool keys can also be set by an environment variable for one run (`FLEET_BUCKET`, `FLEET_LEDGER_PREFIX`, `FLEET_CREDENTIALS`, `FLEET_LANE_CMD`, `FLEET_IDLE_DAYS`, `FLEET_STALL_MIN`, `FLEET_MAP_PORT`, `FLEET_MAP_TOKEN`, and so on); `lanes.prompt`, `lanes.stall_message` and the `[install]` keys are set only in the file. A value of the wrong type stops every tool with a message naming the key.
+
+## Your first request
+
+```sh
+fleet-ledger request hello --name "Hello fleet" --words "Write a hello-world README in the lane folder"
+fleet-ledger place hello-readme --name "Hello: README" --request hello \
+  --item "Write the README|README.md exists and says hello"
+fleet-ledger show                 # the lane is queued, then running within a poll
+fleet-ledger lane hello-readme    # the item moves to doing, then done with a verdict
+fleet-ledger send hello-readme "Add a second line that says goodbye"
+```
+
+Open the lane map at `http://127.0.0.1:4310` to watch it, and attach to the agent itself with `tmux attach -t lane-hello-readme`.
+
+## Making a session a coordinator
+
+On a machine with the `coordinator` role, the installer adds `fleet-coord-hook` to Claude Code's user settings (`~/.claude/settings.json`, or under `$CLAUDE_CONFIG_DIR`), keeping every other setting. Mark a Claude Code session as a coordinator in either of two ways:
+
+- start it with `FLEET_COORDINATOR_SESSION=1 claude`, or
+- run `fleet-coord-hook --mark --session <session id>` (or pipe a hook event into `fleet-coord-hook --mark` from your own hook, for example one that asks each session its role).
+
+From then on, at the session's start and with every prompt, the hook tells it to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires, so the coordinator hears about every blocked, finished, stalled or cleared lane without being asked. `fleet-coord-hook --unmark --session <id>` turns it off. Unmarked sessions get nothing from the hook.
+
+## What a lane does
+
+1. The watcher sees the lane `queued`, creates `~/lanes/<slug>/`, starts the agent in tmux with the start prompt, and marks it `running`.
+2. The lane reads its items with `fleet-ledger lane <slug>` and works them like a normal chat: shells, subagents and scripts, and a verifier on its own work before it marks an item done.
+3. It reports each item with `fleet-ledger item <slug> "<title>" --status doing|done|blocked --verdict "<text>"`; when it needs a person it runs `fleet-ledger ask <slug> "<question>" --item "<title>"`.
+4. Messages sent with `fleet-ledger send` are typed into the running session; `fleet-ledger place` on a lane that already has items sends it the new ones the same way, with the request's name and words when they come from another request. Item titles in a lane are unique. A lane quiet for `stall_minutes` with open items gets a status check.
+5. When every item is done and the session goes quiet, the lane turns `idle`; a new item or message wakes it. After `idle_days` without activity the session is closed and the lane is `cleared`. The ledger itself is never deleted.
+
+The lane folder starts empty: the package does not fetch code for a lane. Say in the request's words or the lane's items where the code is (for example, a repository and branch to clone), or set it in `lanes.prompt`. The bucket holds only the ledger, never source code or keys.

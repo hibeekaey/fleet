@@ -1,0 +1,15 @@
+# fleet-install: written by install.sh; edits are replaced on the next install
+[Unit]
+Description=Fleet lane watcher (ledger to long-running lanes)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Environment=PATH=@PATH@
+Environment=FLEET_CONFIG=@FLEET_CONFIG@
+ExecStart=@BIN@/fleet-lane-watch
+Restart=always
+RestartSec=10
+# lanes run in a tmux server this service starts; restarting the watcher must not end them
+KillMode=process
+[Install]
+WantedBy=default.target

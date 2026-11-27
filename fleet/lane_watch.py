@@ -1,0 +1,342 @@
+"""fleet-lane-watch: reads the ledger and keeps one long-running agent session per lane with work.
+
+Queued lane -> tmux session lane-<slug> running lanes.command in lanes.home/<slug> -> state running.
+New inbox object -> typed into the lane's session and recorded once tmux accepted the text (at least once:
+a kill between typing and recording types that one message again); the Enter follows half a second later
+(so the agent does not read the pair as a paste). The lane is marked as owing the Enter of that message before its
+text is typed, and cleared after the Enter. After a failed Enter or a kill, the owed Enter is sent on its own
+(after the same half second) only if the message is recorded as typed into the same tmux session that is
+there now; if that session was replaced, the message is typed again into the new one; if it was never
+recorded as typed, the mark is dropped and the message delivered normally. A lone Enter is never sent for
+text that is not in the current session.
+A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
+A running lane with open items and nothing new for lanes.stall_minutes (no pane activity, delivery, move to running
+or watcher start in that time) gets lanes.stall_message typed in
+(once per period) and a stalled message in the ledger for the coordinators.
+
+Run the watcher on one machine only (the lanes live in that machine's tmux).
+Restart-safe: one watcher per lane home (a lock in lanes.home), lane sessions are found by name
+so a restarted watcher adopts them instead of starting them again, and the delivery record and
+start attempts are written atomically after every change. --once runs one pass and exits 1 if it failed; 30 failed passes in a row stop the
+watcher with exit 1 so the service manager restarts it and the failure shows.
+Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, so the agent is ready to read them."""
+import calendar
+import fcntl
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+from . import config
+from .ledger import stamp as msg_stamp
+from .store import NotFound, now, open_store, update
+
+START_RETRY_S = float(os.environ.get("FLEET_LANE_RETRY_S", "60"))
+MAX_FAILS = 30
+START_CHECK_S = 1.0
+SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
+
+
+def epoch(t):
+    try:
+        return calendar.timegm(time.strptime(t, "%Y%m%dT%H%M%SZ"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def atomic_json(path, obj):
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        mode = os.stat(path).st_mode & 0o777
+    except FileNotFoundError:
+        mode = 0o600
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    os.fchmod(fd, mode)
+    with os.fdopen(fd, "w") as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+class Watcher:
+    def __init__(self, cfg, store):
+        self.cfg, self.st = cfg, store
+        L = cfg["lanes"]
+        self.home, self.cmd, self.prompt_t = L["home"], L["command"], L["prompt"]
+        try:
+            prog = shlex.split(self.cmd)[0]
+        except (ValueError, IndexError):
+            prog = ""
+        self.is_claude = os.path.basename(prog) == "claude"
+        self.idle_s, self.poll = float(L["idle_days"]) * 86400, float(L["poll_seconds"])
+        self.sock = ["-L", L["tmux_socket"]] if L["tmux_socket"] else []
+        self.stall_s, self.stall_msg, self.nudged = float(L["stall_minutes"]) * 60, L["stall_message"], {}
+        # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
+        self.started_at, self.woke = time.time(), {}
+        self.prefix = cfg["store"]["prefix"]
+        os.makedirs(self.home, exist_ok=True)
+        self.seen_path = os.path.join(self.home, ".seen.json")
+        self.tried_path = os.path.join(self.home, ".starts.json")
+        self.seen = set(self._load(self.seen_path, []))
+        self.pending_path = os.path.join(self.home, ".pending-enter.json")
+        pend = self._load(self.pending_path, {})
+        self.pending = pend if isinstance(pend, dict) else {}
+        self.errors = 0
+        self.tried = self._load(self.tried_path, {})
+
+    @staticmethod
+    def _load(p, empty):
+        try:
+            with open(p) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return empty
+
+    def tm(self, *a, check=False):
+        return subprocess.run(["tmux", *self.sock, *a], capture_output=True, text=True, check=check)
+
+    def alive(self, n):
+        return self.tm("has-session", "-t", "=" + n).returncode == 0
+
+    def tmux_time(self, n, fmt):
+        v = self.tm("display-message", "-p", "-t", "=" + n + ":", fmt).stdout.strip()
+        return int(v) if v.isdigit() else 0
+
+    def prompt(self, lane, req):
+        return self.prompt_t.format(lane_name=lane.get("name", lane["slug"]), lane_slug=lane["slug"],
+                                    request_name=req.get("name", ""), request_words=req.get("words", ""))
+
+    def trust(self, wd):
+        cj = os.path.join(os.path.expanduser("~"), ".claude.json")
+        try:
+            with open(cj) as f:
+                cfg = json.load(f)
+        except FileNotFoundError:
+            cfg = {}
+        except (OSError, ValueError) as e:
+            print(now(), "not touching unreadable", cj, repr(e), file=sys.stderr, flush=True)
+            return
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("projects", {}), dict) \
+                or not isinstance(cfg.get("projects", {}).get(wd, {}), dict):
+            print(now(), "not touching", cj, "(unexpected shape)", file=sys.stderr, flush=True)
+            return
+        if cfg.get("projects", {}).get(wd, {}).get("hasTrustDialogAccepted"):
+            return
+        cfg.setdefault("projects", {}).setdefault(wd, {})["hasTrustDialogAccepted"] = True
+        atomic_json(cj, cfg)
+
+    def start(self, lane):
+        slug = lane["slug"]
+        n, wd = "lane-" + slug, os.path.join(self.home, slug)
+        os.makedirs(wd, exist_ok=True)
+        try:
+            req = self.st.read("requests/%s.json" % lane["request"])[0]
+        except NotFound:
+            req = {}
+        if self.is_claude:
+            self.trust(wd)
+        marker = os.path.join(wd, ".started")
+        resume = os.path.exists(marker)
+        cmd = self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
+        r = self.tm("new-session", "-d", "-s", n, "-c", wd, cmd)
+        if r.returncode != 0:
+            if self.alive(n):
+                self.mark_started(slug)
+                print(now(), "adopted", n, flush=True)
+            else:
+                print(now(), "start failed", n, r.stderr.strip(), file=sys.stderr, flush=True)
+                self.errors += 1
+                return
+        else:
+            time.sleep(START_CHECK_S)
+            if not self.alive(n):
+                print(now(), "start failed", n, "the lane command exited at once", file=sys.stderr, flush=True)
+                self.errors += 1
+                return
+            with open(marker, "w") as f:
+                f.write(now())
+            print(now(), "started", n, flush=True)
+        self.woke[slug] = time.time()
+        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, state="running", session=n, last_active=now()))
+
+    def mark_started(self, slug):
+        """A lane whose session ran (started or adopted) resumes its conversation on its next start."""
+        marker = os.path.join(self.home, slug, ".started")
+        if not os.path.exists(marker):
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            with open(marker, "w") as f:
+                f.write(now())
+
+    def stall(self, slug, n, act):
+        """A running lane with open items and no session activity for stall_minutes gets one status check per period."""
+        t = time.time()
+        quiet_since = max(act, self.woke.get(slug, 0), self.started_at)
+        if not self.stall_s or not act or t - quiet_since <= self.stall_s or t - self.nudged.get(slug, 0) <= self.stall_s:
+            return
+        minutes = int(self.stall_s // 60)
+        tgt = "=" + n + ":"
+        if self.tm("send-keys", "-t", tgt, "-l", self.stall_msg.replace("{minutes}", str(minutes))).returncode != 0:
+            print(now(), "stall check failed", n, "will retry next pass", file=sys.stderr, flush=True)
+            return
+        time.sleep(0.5)
+        if self.tm("send-keys", "-t", tgt, "Enter").returncode != 0:
+            print(now(), "stall check Enter failed", n, "will retry next pass", file=sys.stderr, flush=True)
+            return
+        self.nudged[slug] = t
+        self.st.write("messages/%s-%s-lane.json" % (msg_stamp(), slug), {
+            "at": now(), "from_lane": slug, "item": "", "kind": "stalled",
+            "words": "Quiet %d minutes with open items; status check sent to the lane." % minutes}, 0)
+        print(now(), "stall", n, flush=True)
+
+    def deliver(self, slug):
+        n, got = "lane-" + slug, False
+        if time.time() - self.tmux_time(n, "#{session_created}") < SETTLE_S:
+            return False
+        sid = self.tm("display-message", "-p", "-t", "=" + n + ":", "#{session_id}#{session_created}").stdout.strip()
+        if slug in self.pending:
+            owed = self.pending[slug] if isinstance(self.pending[slug], dict) else {}
+            key = owed.get("key")
+            if key in self.seen and owed.get("session") == sid and sid:
+                time.sleep(0.5)
+                if self.tm("send-keys", "-t", "=" + n + ":", "Enter").returncode != 0:
+                    self.errors += 1
+                    return False
+                got = True  # the owed Enter completed a delivery: it counts as activity like any other
+            elif key in self.seen:
+                self.seen.discard(key)
+                atomic_json(self.seen_path, sorted(self.seen))
+            self.pending.pop(slug)
+            atomic_json(self.pending_path, self.pending)
+        for name in self.st.list("lanes/%s/inbox/" % slug):
+            key = self.prefix + name
+            if key in self.seen:
+                continue
+            try:
+                text = self.st.read(name)[0].get("text", "")
+            except NotFound:
+                continue
+            t = "=" + n + ":"
+            self.pending[slug] = {"key": key, "session": sid}
+            atomic_json(self.pending_path, self.pending)
+            if self.tm("send-keys", "-t", t, "-l", "Message from the coordinator: " + text).returncode != 0:
+                self.pending.pop(slug)
+                atomic_json(self.pending_path, self.pending)
+                print(now(), "delivery failed", n, "will retry", file=sys.stderr, flush=True)
+                self.errors += 1
+                break
+            self.seen.add(key)
+            atomic_json(self.seen_path, sorted(self.seen))
+            got = True
+            time.sleep(0.5)
+            if self.tm("send-keys", "-t", t, "Enter").returncode != 0:
+                print(now(), "Enter failed", n, "will retry the Enter only", file=sys.stderr, flush=True)
+                self.errors += 1
+                break
+            self.pending.pop(slug)
+            atomic_json(self.pending_path, self.pending)
+        if got:
+            update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=max(now(), c.get("last_active") or "")))
+            print(now(), "delivered to", n, flush=True)
+        return got
+
+    def stage(self):
+        """One pass. Raises when any lane failed to start or take a message, so the pass counts as failed."""
+        self.errors = 0
+        self._stage()
+        if self.errors:
+            raise RuntimeError("%d lane start or delivery failure(s) this pass" % self.errors)
+
+    def _stage(self):
+        for name in self.st.list("lanes/"):
+            if not name.endswith(".json"):
+                continue
+            try:
+                lane = self.st.read(name)[0]
+            except NotFound:
+                continue
+            slug = lane["slug"]
+            n, s = "lane-" + slug, lane.get("state", "queued")
+            live = self.alive(n)
+            if s in ("queued", "running") and not live:
+                if time.time() - self.tried.get(slug, 0) > START_RETRY_S:
+                    self.tried[slug] = time.time()
+                    atomic_json(self.tried_path, self.tried)
+                    self.start(lane)
+            elif live and s in ("queued", "running", "idle"):
+                self.mark_started(slug)
+                got = self.deliver(slug)
+                act = self.tmux_time(n, "#{session_activity}")
+                if got:  # the delivery wrote last_active; the clock comes from that fresh record, not the snapshot
+                    try:
+                        lane = self.st.read(name)[0]
+                    except NotFound:
+                        continue
+                last = max(epoch(lane.get("last_active")), act)
+                items = lane.get("items", [])
+                openw = any(i["status"] != "done" for i in items)
+                quiet = time.time() - act > 60
+                new = ("running" if (s == "queued" or (s == "idle" and (openw or got)))
+                       else "idle" if (s == "running" and items and not openw and quiet) else s)
+                if new != s or last > epoch(lane.get("last_active")) + 300:
+                    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(last))
+                    update(self.st, name, lambda c: dict(c, state=new, session=n, last_active=max(stamp, c.get("last_active") or "")))
+                    print(now(), n, s, "->", new, flush=True)
+                if got or (new == "running" and s != "running"):
+                    self.woke[slug] = time.time()
+                if s == "running" and openw:
+                    self.stall(slug, n, act)
+                if time.time() - last > self.idle_s:
+                    if self.tm("kill-session", "-t", "=" + n).returncode != 0 and self.alive(n):
+                        print(now(), "clear failed", n, file=sys.stderr, flush=True)
+                        self.errors += 1
+                        continue
+                    update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+                    print(now(), "cleared", n, flush=True)
+            elif s == "idle" and time.time() - epoch(lane.get("last_active")) > self.idle_s:
+                update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+
+
+def single_instance(home):
+    os.makedirs(home, exist_ok=True)
+    p = os.path.join(home, ".watch.lock")
+    fd = open(p, "a+")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("fleet-lane-watch: another watcher holds %s" % p)
+    fd.seek(0); fd.truncate(); fd.write(str(os.getpid())); fd.flush()
+    return fd
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    cfg = config.load()
+    lock = single_instance(cfg["lanes"]["home"])
+    w = Watcher(cfg, open_store(cfg))
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    fails = 0
+    while not stop:
+        try:
+            w.stage()
+            fails = 0
+        except Exception as e:
+            fails += 1
+            print(now(), "pass failed:", repr(e), file=sys.stderr, flush=True)
+            if "--once" in argv or fails >= MAX_FAILS:
+                sys.exit("fleet-lane-watch: %d failed pass(es) in a row, stopping" % fails)
+        if "--once" in argv:
+            break
+        for _ in range(int(w.poll * 10)):
+            if stop:
+                break
+            time.sleep(0.1)
+    lock.close()
+
+
+if __name__ == "__main__":
+    main()

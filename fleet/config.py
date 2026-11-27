@@ -1,0 +1,125 @@
+"""One config file for every fleet tool: $FLEET_CONFIG or ~/.config/fleet/fleet.toml.
+
+Environment variables override single values: FLEET_BUCKET, FLEET_LEDGER_PREFIX, FLEET_CREDENTIALS,
+FLEET_STORE_BACKEND, FLEET_STORE_PATH, FLEET_LANE_HOME, FLEET_LANE_CMD, FLEET_IDLE_DAYS, FLEET_POLL_S,
+FLEET_TMUX_SOCKET, FLEET_MAP_BIND, FLEET_MAP_PORT, FLEET_MAP_CREDENTIALS, FLEET_MAP_TOKEN."""
+import os
+import sys
+import tomllib
+
+DEFAULT_PROMPT = (
+    "You are lane {lane_name}, a long-running lane of the fleet. Request: {request_name}. "
+    "Request words: {request_words}. Your items are in the ledger: run `fleet-ledger lane {lane_slug}` and update each with "
+    "`fleet-ledger item {lane_slug} <title> --status doing|done|blocked --verdict <text>`. "
+    "Before you mark an item done, check the work against its done-when, and run any verifier set up on this machine on it. "
+    "If you are blocked, run `fleet-ledger ask {lane_slug} <text> --item <title>`. "
+    "New messages from the coordinator are typed into this session."
+)
+
+DEFAULT_STALL = ("Status check from the coordinator: you have been quiet for {minutes} minutes with open items. "
+                 "Say what you are waiting on; if a tool or verifier run has hung, stop it and run it again.")
+
+DEFAULTS = {
+    "store": {"backend": "gcs", "bucket": "", "prefix": "ledger/", "credentials": "", "path": ""},
+    "lanes": {
+        "home": "~/lanes",
+        "command": "claude --model opus --effort medium --permission-mode bypassPermissions",
+        "idle_days": 3.0,
+        "poll_seconds": 10.0,
+        "tmux_socket": "",
+        "prompt": DEFAULT_PROMPT,
+        "stall_minutes": 30.0,
+        "stall_message": DEFAULT_STALL,
+    },
+    "map": {"bind": "127.0.0.1", "port": 4310, "credentials": "", "token": ""},
+}
+
+ENV = {
+    "FLEET_STORE_BACKEND": ("store", "backend", str),
+    "FLEET_BUCKET": ("store", "bucket", str),
+    "FLEET_LEDGER_PREFIX": ("store", "prefix", str),
+    "FLEET_CREDENTIALS": ("store", "credentials", str),
+    "FLEET_STORE_PATH": ("store", "path", str),
+    "FLEET_LANE_HOME": ("lanes", "home", str),
+    "FLEET_LANE_CMD": ("lanes", "command", str),
+    "FLEET_IDLE_DAYS": ("lanes", "idle_days", float),
+    "FLEET_POLL_S": ("lanes", "poll_seconds", float),
+    "FLEET_TMUX_SOCKET": ("lanes", "tmux_socket", str),
+    "FLEET_STALL_MIN": ("lanes", "stall_minutes", float),
+    "FLEET_MAP_BIND": ("map", "bind", str),
+    "FLEET_MAP_PORT": ("map", "port", int),
+    "FLEET_MAP_CREDENTIALS": ("map", "credentials", str),
+    "FLEET_MAP_TOKEN": ("map", "token", str),
+}
+
+
+class ConfigError(SystemExit):
+    def __init__(self, msg):
+        super().__init__("fleet: " + msg)
+
+
+def path():
+    return os.path.expanduser(os.environ.get("FLEET_CONFIG") or "~/.config/fleet/fleet.toml")
+
+
+def load():
+    p = path()
+    cfg = {k: dict(v) for k, v in DEFAULTS.items()}
+    if os.path.exists(p):
+        try:
+            with open(p, "rb") as f:
+                raw = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError("%s is not valid TOML: %s" % (p, e))
+        for sec, vals in raw.items():
+            if sec == "install" and isinstance(vals, dict):
+                continue  # read and checked by install.sh only
+            if sec not in cfg or not isinstance(vals, dict):
+                raise ConfigError("%s: unknown section [%s]" % (p, sec))
+            for k, v in vals.items():
+                if k not in cfg[sec]:
+                    raise ConfigError("%s: unknown key %s.%s" % (p, sec, k))
+                cfg[sec][k] = v
+    for var, (sec, k, typ) in ENV.items():
+        if os.environ.get(var):
+            try:
+                cfg[sec][k] = typ(os.environ[var])
+            except ValueError:
+                raise ConfigError("%s=%r is not a %s" % (var, os.environ[var], typ.__name__))
+    for sec, vals in cfg.items():
+        for k, v in vals.items():
+            d = DEFAULTS[sec][k]
+            if isinstance(d, float) and isinstance(v, int) and not isinstance(v, bool):
+                vals[k] = v = float(v)
+            if not isinstance(v, type(d)) or isinstance(v, bool) != isinstance(d, bool):
+                raise ConfigError("%s: %s.%s must be a %s, not %r" % (
+                    p, sec, k, {str: "quoted string", int: "whole number", float: "number"}.get(type(d), type(d).__name__), v))
+    s = cfg["store"]
+    if s["backend"] not in ("gcs", "local"):
+        raise ConfigError("store.backend must be gcs or local, not %r" % s["backend"])
+    if s["backend"] == "gcs" and not s["bucket"]:
+        raise ConfigError("store.bucket is not set in %s (or FLEET_BUCKET)" % p)
+    if s["backend"] == "local" and not s["path"]:
+        raise ConfigError("store.path is not set in %s (or FLEET_STORE_PATH) for backend local" % p)
+    if not str(cfg["lanes"]["home"]).strip():
+        raise ConfigError("lanes.home is empty in %s (or FLEET_LANE_HOME)" % p)
+    pre = s["prefix"]
+    if pre.startswith("/") or ".." in pre.split("/") or "\\" in pre:
+        raise ConfigError("store.prefix must be a relative folder without '..', not %r" % pre)
+    if s["prefix"] and not s["prefix"].endswith("/"):
+        s["prefix"] += "/"
+    for sec, k in (("store", "credentials"), ("store", "path"), ("lanes", "home"), ("map", "credentials")):
+        if cfg[sec][k]:
+            cfg[sec][k] = os.path.expanduser(cfg[sec][k])
+    return cfg
+
+
+def state_dir():
+    d = os.path.join(os.path.expanduser(os.environ.get("XDG_STATE_HOME") or "~/.local/state"), "fleet")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+if __name__ == "__main__":
+    import json
+    json.dump(load(), sys.stdout, indent=1)
