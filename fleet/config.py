@@ -12,6 +12,8 @@ DEFAULT_PROMPT = (
     "You are lane {lane_name}, a long-running lane of the fleet. Request: {request_name}. "
     "Request words: {request_words}. Your items are in the ledger: run `fleet-ledger lane {lane_slug}` and update each with "
     "`fleet-ledger item {lane_slug} <title> --status doing|done|blocked --verdict <text>`. "
+    "The moment you start or resume an item, including one that was blocked, set it to doing with "
+    "`fleet-ledger item {lane_slug} <title> --status doing`, so the lane map never shows a released block as blocked. "
     "Before you mark an item done, check the work against its done-when, and run any verifier set up on this machine on it. "
     "Whenever you wait on the coordinator for anything, run `fleet-ledger ask {lane_slug} <what you need>` "
     "(add --item <title> when it blocks that item); a wait written only in a verdict reaches no one. "

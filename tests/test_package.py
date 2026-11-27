@@ -643,3 +643,11 @@ def test_the_map_shows_each_lane_machine(env):
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     run(env, "ledger", "set", "a", "--host", "vm-one")
     assert "on vm-one · " in ledger_map.Map(open_store(config.load(), readonly=True)).page()
+
+
+def test_default_prompt_tells_a_lane_to_mark_a_resumed_item_doing():
+    from fleet import config
+
+    p = config.DEFAULT_PROMPT.format(lane_name="L", lane_slug="lane-x", request_name="R", request_words="W")
+    assert "start or resume an item, including one that was blocked" in p
+    assert "`fleet-ledger item lane-x <title> --status doing`" in p

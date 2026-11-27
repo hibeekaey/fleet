@@ -125,7 +125,7 @@ From then on, at the session's start and with every prompt, the hook tells it to
 
 1. The watcher sees the lane `queued`, creates `~/lanes/<slug>/`, starts the agent in tmux with the start prompt, and marks it `running`.
 2. The lane reads its items with `fleet-ledger lane <slug>` and works them like a normal chat: shells, subagents and scripts, and a verifier on its own work before it marks an item done.
-3. It reports each item with `fleet-ledger item <slug> "<title>" --status doing|done|blocked --verdict "<text>"`; whenever it waits on the coordinator it runs `fleet-ledger ask <slug> "<what it needs>"` (with `--item "<title>"` when that item is blocked), so the coordinator watch wakes the coordinator.
+3. It sets an item to `doing` the moment it starts or resumes it (a released block included), and reports each item with `fleet-ledger item <slug> "<title>" --status doing|done|blocked --verdict "<text>"`; whenever it waits on the coordinator it runs `fleet-ledger ask <slug> "<what it needs>"` (with `--item "<title>"` when that item is blocked), so the coordinator watch wakes the coordinator.
 4. Messages sent with `fleet-ledger send` are typed into the running session; `fleet-ledger place` on a lane that already has items sends it the new ones the same way, with the request's name and words when they come from another request. Item titles in a lane are unique. A lane quiet for `stall_minutes` with open items gets a status check.
 5. When every item is done and the session goes quiet, the lane turns `idle`; a new item or message wakes it. After `idle_days` without activity the session is closed and the lane is `cleared`. The ledger itself is never deleted.
 
