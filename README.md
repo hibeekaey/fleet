@@ -1,5 +1,7 @@
 # Fleet
 
+![Fleet: persistent coordination](docs/social-preview.png)
+
 **Coordinate long-running Claude Code sessions without losing track of the work.**
 
 One coding session is enough for a single task. When work spans several repositories, systems, or independent assignments, the coordinator needs a durable record of who is doing what, which decisions are pending, and what has actually been verified. Fleet provides that shared working state.
