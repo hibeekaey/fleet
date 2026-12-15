@@ -1,8 +1,23 @@
-# fleet
+# Fleet
 
-Coordinate long-running AI coding agents across multiple machines using a shared ledger for assignments, communication, progress tracking, and verification results.
+**Coordinate long-running Claude Code sessions without losing track of the work.**
 
-People submit requests to a coordinator, which divides the work into lanes in a shared ledger. Each lane is a persistent coding-agent session on a designated machine, with its own working directory. Lanes execute assignments, report progress and verification results, and communicate with the coordinator. A watcher manages their sessions, and a read-only map shows the state of the work. One install script and one config file set up the roles on each machine.
+One coding session is enough for a single task. When work spans several repositories, systems, or independent assignments, the coordinator needs a durable record of who is doing what, which decisions are pending, and what has actually been verified. Fleet provides that shared working state.
+
+A person describes the work to a coordinator. The coordinator creates requests and assigns work to **lanes**: persistent Claude Code sessions, each with its own working directory. A shared file ledger carries assignments, messages, progress, and verdicts between the coordinator and the lanes. A watcher starts and manages the sessions; a read-only lane map makes their progress visible.
+
+Fleet uses Claude Code for reasoning, delegation, and native scheduling. Its purpose is coordination and session management, not replacing the agent's own capabilities.
+
+[![CI](https://github.com/hibeekaey/fleet/actions/workflows/ci.yml/badge.svg)](https://github.com/hibeekaey/fleet/actions/workflows/ci.yml)
+
+## Why Fleet
+
+- **Continuity:** lanes can receive more work without starting a new conversation for every assignment. The ledger survives session closure and machine restarts.
+- **Coordination:** a coordinator can distribute independent work, see blocked items, receive requests for decisions, and review reported outcomes.
+- **Visibility:** the read-only lane map exposes requests, lanes, item status, and verdicts without giving the viewer write access.
+- **Separation:** source code moves through source control; the ledger carries coordination data rather than source files. Coordinator and execution machines do not need direct network access to one another.
+
+The intended deployment is one execution host running the lanes, with one or more coordinator sessions on the same or other machines.
 
 ## Architecture
 
@@ -34,7 +49,7 @@ Read [docs/ADOPTING.md](docs/ADOPTING.md) for the parts, prerequisites, config, 
 
 ## Across machines
 
-The fleet is multi-machine: any number of coordinator machines (role `coordinator`, one also `map`) and lane machines (role `lanes`, Linux VMs the package does not create; usually one). Every machine installs this package with its own `fleet.toml`, and all name the same `store.bucket` and `store.prefix`; the usual setup is one coordinator machine and one lane VM.
+Use one execution host (role `lanes`) and one or more coordinator machines (role `coordinator`, optionally `map`). A single Linux machine can also hold all three roles. When machines are separate, each installs Fleet with its own `fleet.toml` and uses the same `store.bucket` and `store.prefix`. Fleet can record lane ownership across multiple lane hosts, but the intended deployment needs only one. Fleet does not provision the VM.
 
 The VM reads the bucket with an attached service account (no key file) or a key copied to it once with a secure copy, never through the bucket or a repository; then run `claude` and `/login` on it.
 
@@ -42,16 +57,37 @@ The machines never connect to each other: they meet only through the bucket, whe
 
 A lane runs on one machine only: the first lane machine to write its `host` into the lane starts it, and only `fleet-ledger set <lane> --host <id>` moves it. Full steps are in [docs/ADOPTING.md](docs/ADOPTING.md#across-machines).
 
-## Operating boundaries
+## Design choices
 
-Fleet coordinates agent sessions and shared work. It does not define the engineering roles, schedule recurring specialist assignments, or make release decisions for the operator. The coordinator determines the work and can adopt external engineering instructions without changing Fleet itself.
+| Responsibility | Owner |
+| --- | --- |
+| Understand the request, choose an approach, delegate and schedule | Claude Code coordinator |
+| Track requests, assignments, messages, status and verdicts | Fleet ledger |
+| Start, feed, monitor and close persistent lane sessions | Fleet watcher |
+| Implement work and produce verification evidence | Lane agents and their configured verifiers |
+| Review outcomes and authorize releases | Coordinator and operator |
 
-- **Agent support:** the lane command is configurable; the built-in session and coordinator-hook behavior is designed for Claude Code. Other agents may need their own integration.
-- **Delivery:** ledger writes use conditional updates. Inbox messages are delivered at least once, so a message can be repeated after an interrupted delivery. Reconcile existing work before repeating side effects.
-- **Host ownership:** one host owns a lane. Moving work after a permanent host failure is an explicit operator action, not automatic failover.
-- **Permissions:** the default lane command uses Claude Code's `bypassPermissions` mode. Run lanes on trusted hosts with appropriate credentials and scope; Fleet does not enforce a separate agent permission policy.
+Claude Code is a deliberate execution environment, not a temporary limitation awaiting a multi-agent runtime. Its native scheduling capabilities can be used to create recurring work; Fleet does not need a separate scheduler. Likewise, one execution host is the intended setup, so automatic host failover is outside the design.
+
+The lane command is configurable, with Opus at medium effort and `bypassPermissions` as the default. A lane can invoke Codex or another configured verifier; Fleet does not prescribe the verifier's model or reasoning effort. The coordinator must evaluate verification evidence, not assume a successful verdict proves the intended outcome.
+
+Ledger writes use conditional updates. Inbox delivery is at least once, so an interrupted delivery can repeat a message. Reconcile existing work before repeating side effects. If an execution host needs replacing, ownership can be reassigned explicitly. Use trusted hosts with appropriate credentials and scope; Fleet does not enforce a separate agent permission policy.
 
 For setup and recovery procedures, see [docs/ADOPTING.md](docs/ADOPTING.md).
+
+## Related projects
+
+Fleet coordinates work. Two independent companion projects address the instructions that guide the work and the knowledge that agents bring to it.
+
+| Project | Problem it solves |
+| --- | --- |
+| [Agentic Engineering](https://github.com/hibeekaey/agentic-engineering) | Define the engineering team's responsibilities, research practices, architectural judgment, and delivery expectations. |
+| [Agent Sync](https://github.com/hibeekaey/agent-sync) | Synchronize durable memory, instructions, skills, and MCP configurations across coding agents. |
+| **Fleet** | Coordinate persistent Claude Code lanes using a shared ledger. |
+
+A coordinator can adopt Agentic Engineering's instructions, discover the organization, and place specialist work into Fleet. Agent Sync can supply appropriate shared knowledge to agents on a configured machine. Neither project is a Fleet dependency.
+
+See [using the projects together](https://github.com/hibeekaey/agentic-engineering/blob/main/docs/using-together.md) for an optional engineering-team example.
 
 ## Commands
 

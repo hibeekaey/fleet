@@ -1,6 +1,8 @@
-# Adopting the fleet
+# Adopting Fleet
 
-The fleet runs coding agents as long-lived **lanes** on one machine, fed by people who write **requests** into a shared **ledger**. Nothing in the package names a company, project, bucket or account: everything comes from one config file.
+Fleet runs Claude Code as long-lived **lanes** on an execution host, fed by coordinators who write **requests** into a shared **ledger**. The intended setup is one lane host and a coordinator on the same or a separate machine. Nothing in the package names a company, project, bucket or account: everything comes from one config file.
+
+Claude Code owns planning, delegation, and native scheduling. Fleet supplies the durable coordination records and session lifecycle; it does not determine the team's engineering priorities or recurring work.
 
 ## How it fits together
 
@@ -129,4 +131,20 @@ From then on, at the session's start and with every prompt, the hook tells it to
 4. Messages sent with `fleet-ledger send` are typed into the running session; `fleet-ledger place` on a lane that already has items sends it the new ones the same way, with the request's name and words when they come from another request. Item titles in a lane are unique. A lane quiet for `stall_minutes` with open items gets a status check.
 5. When every item is done and the session goes quiet, the lane turns `idle`; a new item or message wakes it. After `idle_days` without activity the session is closed and the lane is `cleared`. The ledger itself is never deleted.
 
-The lane folder starts empty: the package does not fetch code for a lane. Say in the request's words or the lane's items where the code is (for example, a repository and branch to clone), or set it in `lanes.prompt`. The bucket holds only the ledger, never source code or keys.
+The lane folder starts empty: the package does not fetch code for a lane. Say in the request's words or the lane's items where the code is (for example, a repository and branch to clone), or set it in `lanes.prompt`. The bucket holds only the ledger; keep source code, credentials and sensitive context in their authorized locations.
+
+## Coordinating an ongoing engineering team
+
+Fleet works without an external engineering instruction library. If the coordinator should proactively maintain an engineering ecosystem instead of waiting for one-off requests, it can adopt [Agentic Engineering](https://github.com/hibeekaey/agentic-engineering).
+
+For example, tell the coordinator:
+
+> Adopt the Agentic Engineering operating instructions. Discover my authorized repositories and infrastructure first. Generate the context needed by the specialists, then coordinate ongoing QA, SRE, principal engineering, and implementation work using Fleet. Use your native scheduling capabilities to create recurring assignments and record their outcomes.
+
+The coordinator selects the roles and cadence. It provides each lane the relevant private context, a concrete assignment, and a verifiable definition of done. Claude Code's native scheduling is responsible for when recurring assignments become due; the Fleet watcher only processes work placed in the ledger.
+
+A lane uses the verifier available on its machine when appropriate. The default lane command sets the primary agent's model and effort, not the verifier's; specify any required verifier and its settings in the assignment or `lanes.prompt`. Review the actual evidence before accepting the work.
+
+If you also need to synchronize approved memory, skills, instructions, or MCP configuration across local agents, consider [Agent Sync](https://github.com/hibeekaey/agent-sync). It is optional and operates separately from Fleet's ledger. Configure the tools and context on the lane host itself; neither project automatically copies credentials or transfers the other project's state between machines.
+
+See [the companion-project guide](https://github.com/hibeekaey/agentic-engineering/blob/main/docs/using-together.md) for the wider adoption example.
