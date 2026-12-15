@@ -1,7 +1,7 @@
 [project]
 name = "fleet"
 version = "0.1.0"
-description = "A file ledger, long-running lanes and a read-only lane map for coordinated coding agents"
+description = "Coordinate long-running AI coding agents across multiple machines using a shared ledger for assignments, communication, progress tracking, and verification results."
 requires-python = ">=3.11"
 dependencies = ["google-cloud-storage>=2.10"]
 
