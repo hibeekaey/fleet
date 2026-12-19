@@ -50,19 +50,28 @@ MAX_FAILS = 30
 START_CHECK_S = 1.0
 SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
 PROMPT_QUIET_S = float(os.environ.get("FLEET_PROMPT_QUIET_S", "20"))
-PROMPT_LINES = 10  # only the bottom of the pane counts: a prompt waits there, the same words higher up are output
+PROMPT_LINES = 10  # the prompt text reported: the bottom of the pane
+PROMPT_AT = (
+    3  # a prompt waits in the last lines (a dialog's footer, a shell's read); the same words higher up are output
+)
 PROMPT = re.compile(
     r"esc to cancel|enter to (confirm|select)|do you want to proceed|would you like to proceed|trust (this|the) "
     r"(folder|files)|press enter to continue|\((y/n|yes/no)\)|\[(y/n)\]|type something",
     re.I,
 )
 RULE = re.compile(r"^[\s\u2500-\u257f-]*$")
+INPUT = re.compile(r"^\s*\u276f")  # Claude Code's input line, the agent's own prompt between two rules
+
+
+def idle_box(lines):
+    """True when the bottom of the pane is Claude Code's input box: a rule, then the input line."""
+    return any(RULE.match(a) and INPUT.match(b) for a, b in zip(lines, lines[1:], strict=False))
 
 
 def prompt_text(pane):
     """The prompt at the bottom of a pane's text, or '' when none waits there."""
     lines = [x.rstrip() for x in pane.splitlines() if x.strip()][-PROMPT_LINES:]
-    if not any(PROMPT.search(x) for x in lines):
+    if not any(PROMPT.search(x) for x in lines[-PROMPT_AT:]) or idle_box(lines[-5:]):
         return ""
     return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
@@ -259,11 +268,16 @@ class Watcher:
             return False
         key = hashlib.sha1(re.sub(r"\d+", "#", text).encode()).hexdigest()[:12]
         if self.prompts.get(slug) != key:
-            self.st.write(
-                "messages/%s-%s-lane.json" % (msg_stamp(), slug),
-                {"at": now(), "from_lane": slug, "item": "", "kind": "prompt", "words": text},
-                0,
-            )
+            try:
+                self.st.write(
+                    "messages/%s-%s-lane.json" % (msg_stamp(), slug),
+                    {"at": now(), "from_lane": slug, "item": "", "kind": "prompt", "words": text},
+                    0,
+                )
+            except Exception as e:  # reported on a later pass; the other lanes go on
+                print(now(), "prompt report failed", n, repr(e), file=sys.stderr, flush=True)
+                self.errors += 1
+                return True
             self.prompts[slug] = key
             atomic_json(self.prompts_path, self.prompts)
             print(now(), "prompt", n, text[:120], flush=True)
@@ -419,6 +433,8 @@ class Watcher:
                         self.errors += 1
                         continue
                     update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+                    if self.prompts.pop(slug, None) is not None:  # a restarted lane at the same prompt is new
+                        atomic_json(self.prompts_path, self.prompts)
                     print(now(), "cleared", n, flush=True)
             elif s == "idle" and time.time() - epoch(lane.get("last_active")) > self.idle_s:
                 update(self.st, name, lambda c: dict(c, state="cleared", session=""))

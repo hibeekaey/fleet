@@ -14,7 +14,7 @@ Claude Code owns planning, delegation, and native scheduling. Fleet supplies the
 | Lane | A long-running Claude Code chat in tmux (`lane-<slug>`), working in `~/lanes/<slug>/`; it reads its items, does the work, and reports each item's status and verdict back to the ledger | The lane machine |
 | Lane map | `fleet-ledger-map`: a read-only web page of requests, lanes and items; each lane folds open to show its items. Cleared lanes, and a request whose lanes are all cleared, are hidden; "show cleared (n)" (`?cleared=1`, keeping `?token=`) shows them, and the counts follow what is on the page | Any machine, port 4310 |
 | Coordinator watch | `fleet-coord-watch`: prints one line per event (a lane message, a blocked item, an item whose verdict says it waits on the coordinator, a finished or cleared lane, a lane with no item progress for 45 minutes); run it under the coordinator session's Monitor tool so each line wakes the coordinator | A coordinator's machine |
-| Lane guard | `fleet-lane-guard`: a Claude Code PreToolUse hook the installer adds for the `lanes` role; in a session under `lanes.home` it refuses AskUserQuestion, EnterPlanMode and ExitPlanMode and tells the lane to ask with `fleet-ledger ask`, since nobody watches a lane's tmux pane | A lane machine |
+| Lane guard | `fleet-lane-guard`: a Claude Code PreToolUse hook the installer adds for the `lanes` role; in a session under `lanes.home` it refuses AskUserQuestion and EnterPlanMode and tells the lane to ask with `fleet-ledger ask`, since nobody watches a lane's tmux pane | A lane machine |
 | Coordinator hook | `fleet-coord-hook`: a Claude Code hook the installer adds for the `coordinator` role; in a session marked as a coordinator it tells the session to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires | A coordinator's machine |
 
 ## Prerequisites
@@ -128,7 +128,7 @@ From then on, at the session's start and with every prompt, the hook tells it to
 
 ## Lanes never sit on a prompt
 
-A lane runs in tmux with nobody watching, so it asks only through `fleet-ledger ask`. On a machine with the `lanes` role the installer adds `fleet-lane-guard --home <lanes.home>` to Claude Code's user settings as a PreToolUse hook on AskUserQuestion, EnterPlanMode and ExitPlanMode: in a session under `lanes.home` it refuses the tool and tells the lane to use `fleet-ledger ask`; every other session passes. Removing the `lanes` role removes the hook on the next install.
+A lane runs in tmux with nobody watching, so it asks only through `fleet-ledger ask`. On a machine with the `lanes` role the installer adds `fleet-lane-guard --home <lanes.home>` to Claude Code's user settings as a PreToolUse hook on AskUserQuestion and EnterPlanMode: in a session under `lanes.home` it refuses the tool and tells the lane to use `fleet-ledger ask`; every other session passes. ExitPlanMode is left alone, so a lane that somehow entered plan mode can still leave it; its approval dialog is reported like any other prompt. Removing the `lanes` role removes the hook on the next install.
 
 If a lane's pane still stops at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` sees it once the pane has been quiet for 20 seconds (`FLEET_PROMPT_QUIET_S`) with the prompt in its bottom lines, writes a `prompt` message to the ledger, once per distinct prompt, and types no status check into it. `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>`; answer with `fleet-ledger send <lane> "..."` or attach to the lane's tmux session.
 

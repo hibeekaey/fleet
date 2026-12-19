@@ -15,7 +15,7 @@ HOOKS = {
     "guard": {
         "events": ("PreToolUse",),
         "tag": "fleet-lane-guard",
-        "matcher": "AskUserQuestion|EnterPlanMode|ExitPlanMode",
+        "matcher": "AskUserQuestion|EnterPlanMode",
     },
 }
 

@@ -1,6 +1,6 @@
 """fleet-lane-guard: a Claude Code PreToolUse hook that keeps a lane from opening a dialog nobody will answer.
 
-Claude Code runs it before AskUserQuestion, EnterPlanMode and ExitPlanMode with the hook event as JSON on stdin. A lane
+Claude Code runs it before AskUserQuestion and EnterPlanMode with the hook event as JSON on stdin. A lane
 (a session whose folder is under lanes.home) runs unattended in tmux, so such a dialog would stall it until someone
 attaches. For a lane the hook refuses the tool (exit 2) and tells the session to ask the coordinator with
 `fleet-ledger ask` instead. Any other session, and any input or config it cannot read, passes (exit 0).
@@ -12,7 +12,7 @@ import json
 import os
 import sys
 
-TOOLS = ("AskUserQuestion", "EnterPlanMode", "ExitPlanMode")
+TOOLS = ("AskUserQuestion", "EnterPlanMode")  # ExitPlanMode passes: a lane already in plan mode must get out
 
 REFUSAL = (
     "Blocked: {tool} opens a dialog, and lane {slug} runs unattended in tmux, so nobody would answer it. "

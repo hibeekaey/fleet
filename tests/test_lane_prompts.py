@@ -39,7 +39,7 @@ def guard(event, *args, env=None):
 def test_guard_refuses_dialogs_in_a_lane_only(tmp_path):
     home = tmp_path / "lanes"
     (home / "a" / "sub").mkdir(parents=True)
-    for tool in ("AskUserQuestion", "EnterPlanMode", "ExitPlanMode"):
+    for tool in ("AskUserQuestion", "EnterPlanMode"):
         r = guard({"cwd": str(home / "a" / "sub"), "tool_name": tool}, "--home", str(home))
         assert r.returncode == 2 and "fleet-ledger ask a" in r.stderr, (tool, r.stderr)
     assert guard({"cwd": str(home / "a"), "tool_name": "Bash"}, "--home", str(home)).returncode == 0
@@ -80,7 +80,7 @@ def test_hook_setup_adds_and_removes_the_guard_without_touching_the_coordinator_
     s = json.loads(p.read_text())
     assert s["hooks"]["PreToolUse"] == [
         {
-            "matcher": "AskUserQuestion|EnterPlanMode|ExitPlanMode",
+            "matcher": "AskUserQuestion|EnterPlanMode",
             "hooks": [{"type": "command", "command": "/b/fleet-lane-guard --home /l", "timeout": 10}],
         }
     ]
@@ -96,7 +96,15 @@ def test_prompt_text_finds_dialogs_at_the_bottom_only():
     assert "tea or coffee" in prompt_text(ASK) and "Trust this folder" in prompt_text(TRUST)
     assert prompt_text("Continue? [y/N] ")
     assert prompt_text(IDLE) == ""
+    assert guard_free("● Bash(apt-get install x)\n  Do you want to continue? [Y/n] Abort.\n" + IDLE)
+    assert guard_free("● Shall I force-push? Do you want to proceed? (y/n) I asked the coordinator.\n" + IDLE)
     assert prompt_text("the docs say: press Enter to continue\n" + "output\n" * 12 + IDLE) == "", "only the bottom"
+
+
+def guard_free(text):
+    from fleet.lane_watch import prompt_text
+
+    return prompt_text(text) == ""
 
 
 def pane(text, activity):

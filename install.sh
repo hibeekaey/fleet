@@ -480,7 +480,7 @@ fi
 if has_role lanes; then GUARD_ACT=--add; else GUARD_ACT=--remove; fi
 if has_role lanes || [ -f "$CLAUDE_SETTINGS" ]; then
   GUARD_OUT=$(PYTHONPATH="$PKG_DIR" "$PY" -m fleet.claude_hook_setup --settings "$CLAUDE_SETTINGS" --hook guard \
-    --command "$BIN/fleet-lane-guard --home $(printf '%q' "$C_LANE_HOME")" $GUARD_ACT) \
+    --command "$BIN/fleet-lane-guard --home $("$PY" -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$C_LANE_HOME")" $GUARD_ACT) \
     || die "could not update $CLAUDE_SETTINGS for the lane guard"
   case "$GUARD_OUT" in
     changed) if has_role lanes; then did "lane guard added to $CLAUDE_SETTINGS"; else did "lane guard removed from $CLAUDE_SETTINGS (role not in install.roles)"; fi ;;
