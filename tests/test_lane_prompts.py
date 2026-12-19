@@ -101,6 +101,15 @@ def test_prompt_text_finds_dialogs_at_the_bottom_only():
     assert prompt_text("the docs say: press Enter to continue\n" + "output\n" * 12 + IDLE) == "", "only the bottom"
 
 
+def test_a_busy_session_showing_prompt_words_is_not_a_prompt():
+    busy = (
+        "● Bash(fleet-ledger ask a 'Do you want to proceed? (y/n)')\n  enter to confirm · esc to cancel\n"
+        "✻ Working… (12s · esc to interrupt)\n"
+    )
+    assert guard_free(busy), "a pane whose footer says esc to interrupt is working, not waiting"
+    assert guard_free(ASK.replace("esc to cancel", "esc to cancel\n✻ Thinking… (esc to interrupt)"))
+
+
 def guard_free(text):
     from fleet.lane_watch import prompt_text
 

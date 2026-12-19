@@ -60,7 +60,10 @@ PROMPT = re.compile(
     re.I,
 )
 RULE = re.compile(r"^[\s\u2500-\u257f-]*$")
-INPUT = re.compile(r"^\s*\u276f")  # Claude Code's input line, the agent's own prompt between two rules
+INPUT = re.compile(r"^\s*\u276f")
+BUSY = re.compile(
+    r"esc to interrupt", re.I
+)  # Claude Code's footer while it works; a working session waits on nothing  # Claude Code's input line, the agent's own prompt between two rules
 
 
 def idle_box(lines):
@@ -71,7 +74,9 @@ def idle_box(lines):
 def prompt_text(pane):
     """The prompt at the bottom of a pane's text, or '' when none waits there."""
     lines = [x.rstrip() for x in pane.splitlines() if x.strip()][-PROMPT_LINES:]
-    if not any(PROMPT.search(x) for x in lines[-PROMPT_AT:]) or idle_box(lines[-5:]):
+    if any(BUSY.search(x) for x in lines) or idle_box(lines[-5:]):
+        return ""
+    if not any(PROMPT.search(x) for x in lines[-PROMPT_AT:]):
         return ""
     return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
