@@ -72,11 +72,13 @@ The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer 
 | `lanes.host` | the hostname | This machine's id in the ledger; a lane runs only on the machine it names |
 | `lanes.stall_minutes` | `30` | A running lane with open items and nothing new this long (no pane activity, message, move to running or watcher restart) gets a status check typed in, and the coordinators get a `stalled` message; `0` turns it off |
 | `lanes.stall_message` | built in | That status check; placeholder `{minutes}` |
+| `lanes.path` | `[]`, which means `~/.local/share/mise/shims` when that folder exists | Folders put first on each lane's PATH, in the watcher unit and in every lane session. A lane shell does not read your profile, so tools that mise, nvm or asdf add to your PATH are missing unless their folder is listed here |
+| `lanes.tools` | `[]` | Commands every lane needs, such as `["gh", "gcloud", "pulumi"]`; the install (and `--check`) fails, naming the tool, when a lane could not find one on its PATH |
 | `map.bind`, `map.port` | `127.0.0.1`, `4310` | Where the lane map listens; any address other than loopback needs `map.token` |
 | `map.credentials` | `store.credentials` | A read-only key for the map |
 | `map.token` | `""` | Required off loopback (serve it behind TLS); send `Authorization: Bearer <token>` or open the map once with `?token=<token>`, which leaves a cookie so the plain address works in that browser |
 
-Most tool keys can also be set by an environment variable for one run (`FLEET_BUCKET`, `FLEET_LEDGER_PREFIX`, `FLEET_CREDENTIALS`, `FLEET_LANE_CMD`, `FLEET_IDLE_DAYS`, `FLEET_STALL_MIN`, `FLEET_MAP_PORT`, `FLEET_MAP_TOKEN`, and so on); `lanes.prompt`, `lanes.stall_message` and the `[install]` keys are set only in the file. A value of the wrong type stops every tool with a message naming the key.
+Most tool keys can also be set by an environment variable for one run (`FLEET_BUCKET`, `FLEET_LEDGER_PREFIX`, `FLEET_CREDENTIALS`, `FLEET_LANE_CMD`, `FLEET_IDLE_DAYS`, `FLEET_STALL_MIN`, `FLEET_MAP_PORT`, `FLEET_MAP_TOKEN`, and so on); `lanes.prompt`, `lanes.stall_message`, `lanes.path`, `lanes.tools` and the `[install]` keys are set only in the file. A value of the wrong type stops every tool with a message naming the key.
 
 ## Your first request
 

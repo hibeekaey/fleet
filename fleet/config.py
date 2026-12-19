@@ -37,6 +37,8 @@ DEFAULTS = {
         "host": "",
         "stall_minutes": 30.0,
         "stall_message": DEFAULT_STALL,
+        "path": [],
+        "tools": [],
     },
     "map": {"bind": "127.0.0.1", "port": 4310, "credentials": "", "token": ""},
 }
@@ -106,10 +108,17 @@ def load():
                         p,
                         sec,
                         k,
-                        {str: "quoted string", int: "whole number", float: "number"}.get(type(d), type(d).__name__),
+                        {
+                            str: "quoted string",
+                            int: "whole number",
+                            float: "number",
+                            list: "list of quoted strings",
+                        }.get(type(d), type(d).__name__),
                         v,
                     )
                 )
+            if isinstance(v, list) and not all(isinstance(x, str) for x in v):
+                raise ConfigError("%s: %s.%s must be a list of quoted strings, not %r" % (p, sec, k, v))
     s = cfg["store"]
     if s["backend"] not in ("gcs", "local"):
         raise ConfigError("store.backend must be gcs or local, not %r" % s["backend"])
@@ -127,7 +136,27 @@ def load():
     for sec, k in (("store", "credentials"), ("store", "path"), ("lanes", "home"), ("map", "credentials")):
         if cfg[sec][k]:
             cfg[sec][k] = os.path.expanduser(cfg[sec][k])
+    L = cfg["lanes"]
+    L["path"] = [os.path.expanduser(d) for d in L["path"] if d.strip()]
+    for d in L["path"]:
+        if ":" in d or not os.path.isabs(d):
+            raise ConfigError("lanes.path entries must be absolute folders without ':', not %r" % d)
+    if not L["path"] and os.path.isdir(os.path.expanduser(MISE_SHIMS)):
+        L["path"] = [os.path.expanduser(MISE_SHIMS)]  # tools from mise reach lanes, whose shells never activate it
     return cfg
+
+
+MISE_SHIMS = "~/.local/share/mise/shims"
+
+
+def lane_path(cfg, base=None):
+    """The PATH a lane session gets: lanes.path first, then this process's PATH, each folder once."""
+    base = os.environ.get("PATH", "") if base is None else base
+    out = []
+    for d in cfg["lanes"]["path"] + base.split(":"):
+        if d and d not in out:
+            out.append(d)
+    return ":".join(out)
 
 
 def state_dir():
