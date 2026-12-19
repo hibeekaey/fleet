@@ -132,6 +132,8 @@ A lane runs in tmux with nobody watching, so it asks only through `fleet-ledger 
 
 If a lane's pane still stops at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` sees it once the pane has been quiet for 20 seconds (`FLEET_PROMPT_QUIET_S`) with the prompt in its bottom lines, writes a `prompt` message to the ledger, once per distinct prompt, and types no status check into it. `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>`; answer with `fleet-ledger send <lane> "..."` or attach to the lane's tmux session.
 
+Text left unsent in an idle Claude Code session's input box counts as such a prompt too (an Enter that did not register). The watcher also checks every Enter it sends: if the text it typed still sits in the input box a moment later (`FLEET_ENTER_CHECK_S`, default 1 second), and the session is not working, it sends the Enter again, up to three times in all.
+
 ## What a lane does
 
 1. The watcher sees the lane `queued`, creates `~/lanes/<slug>/`, starts the agent in tmux with the start prompt, and marks it `running`.

@@ -25,6 +25,7 @@ def env(tmp_path, monkeypatch):
         XDG_STATE_HOME=str(tmp_path / "state"),
         PYTHONPATH=SRC,
         FLEET_LANE_SETTLE_S="1",
+        FLEET_ENTER_CHECK_S="0.05",
         FLEET_LANE_RETRY_S="3",
         FLEET_COORDINATOR="test",
     )

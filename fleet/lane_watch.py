@@ -26,7 +26,9 @@ Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, s
 A lane pane that has sat quiet for PROMPT_QUIET_S seconds with an interactive prompt at its bottom (a Claude Code
 dialog, trust, permission or y/n question) gets a prompt message in the ledger for the coordinators, once per distinct
 prompt (recorded in lanes.home/.prompts.json, so a restarted watcher does not repeat it); no stall check is typed into
-a pane that shows a prompt, since its Enter would pick the dialog's default answer."""
+a pane that shows a prompt, since its Enter would pick the dialog's default answer. Text left unsent in Claude Code's
+input box of an idle session counts as such a prompt. Every Enter the watcher sends is checked: if the text it
+followed still sits in the input box a moment later (FLEET_ENTER_CHECK_S, default 1 s), the Enter is sent again."""
 
 import calendar
 import fcntl
@@ -50,6 +52,7 @@ MAX_FAILS = 30
 START_CHECK_S = 1.0
 SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
 PROMPT_QUIET_S = float(os.environ.get("FLEET_PROMPT_QUIET_S", "20"))
+ENTER_TRIES = 3  # an Enter that left the text in the input box is sent again, up to this many times in all
 PROMPT_LINES = 10  # the prompt text reported: the bottom of the pane
 PROMPT_AT = (
     3  # a prompt waits in the last lines (a dialog's footer, a shell's read); the same words higher up are output
@@ -71,9 +74,31 @@ def idle_box(lines):
     return any(RULE.match(a) and INPUT.match(b) for a, b in zip(lines, lines[1:], strict=False))
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
+DIM = re.compile(r"\x1b\[2m.*?(\x1b\[(0|22)m|$)")  # Claude Code draws the empty input box's hint dim
+
+
+def plain(pane):
+    return ANSI.sub("", pane)
+
+
+def input_text(pane):
+    """The text typed into Claude Code's input box but not sent, from a pane captured with escapes (-e); '' if none.
+    The dim hint an empty box shows is not input."""
+    lines = [x.rstrip() for x in pane.splitlines() if plain(x).strip()][-6:]
+    for a, b in zip(lines, lines[1:], strict=False):
+        if RULE.match(plain(a)) and INPUT.match(plain(b)):
+            return plain(DIM.sub("", b)).replace("\u00a0", " ").strip().lstrip("\u276f").strip()
+    return ""
+
+
+def busy(pane):
+    return any(BUSY.search(x) for x in plain(pane).splitlines()[-PROMPT_LINES:])
+
+
 def prompt_text(pane):
     """The prompt at the bottom of a pane's text, or '' when none waits there."""
-    lines = [x.rstrip() for x in pane.splitlines() if x.strip()][-PROMPT_LINES:]
+    lines = [x.rstrip() for x in plain(pane).splitlines() if x.strip()][-PROMPT_LINES:]
     if any(BUSY.search(x) for x in lines) or idle_box(lines[-5:]):
         return ""
     if not any(PROMPT.search(x) for x in lines[-PROMPT_AT:]):
@@ -243,7 +268,7 @@ class Watcher:
             print(now(), "stall check failed", n, "will retry next pass", file=sys.stderr, flush=True)
             return
         time.sleep(0.5)
-        if self.tm("send-keys", "-t", tgt, "Enter").returncode != 0:
+        if self.enter(tgt).returncode != 0:
             print(now(), "stall check Enter failed", n, "will retry next pass", file=sys.stderr, flush=True)
             return
         self.nudged[slug] = t
@@ -260,12 +285,31 @@ class Watcher:
         )
         print(now(), "stall", n, flush=True)
 
+    def enter(self, tgt):
+        """Sends Enter, then checks that the session took the text: the input box is empty or the session is working.
+        An Enter that did not register (the text still sits in the box) is sent again. Returns tmux's result."""
+        wait = float(os.environ.get("FLEET_ENTER_CHECK_S", "1"))
+        for _ in range(ENTER_TRIES):
+            r = self.tm("send-keys", "-t", tgt, "Enter")
+            if r.returncode != 0:
+                return r
+            time.sleep(wait)
+            c = self.tm("capture-pane", "-e", "-p", "-t", tgt)
+            if c.returncode != 0 or busy(c.stdout) or not input_text(c.stdout):
+                return r
+            print(now(), "Enter did not register in", tgt, "sending it again", file=sys.stderr, flush=True)
+        return r
+
     def prompted(self, slug, n, act):
         """True when the lane's pane waits on a prompt; a new one is written to the ledger once, as kind prompt."""
         if not act or time.time() - act < PROMPT_QUIET_S:
             return False  # a prompt sits still; a pane still printing is working, whatever its text says
-        r = self.tm("capture-pane", "-p", "-t", "=" + n + ":")
+        r = self.tm("capture-pane", "-e", "-p", "-t", "=" + n + ":")
         text = prompt_text(r.stdout) if r.returncode == 0 else ""
+        if not text and r.returncode == 0 and not busy(r.stdout):
+            unsent = input_text(r.stdout)
+            if unsent:  # typed but never sent: the lane waits on an Enter nobody will press
+                text = "Unsent text in the input box (an Enter did not register): " + unsent[:400]
         if not text:
             if slug in self.prompts:
                 self.prompts.pop(slug)
@@ -298,7 +342,7 @@ class Watcher:
             key = owed.get("key")
             if key in self.seen and owed.get("session") == sid and sid:
                 time.sleep(0.5)
-                if self.tm("send-keys", "-t", "=" + n + ":", "Enter").returncode != 0:
+                if self.enter("=" + n + ":").returncode != 0:
                     self.errors += 1
                     return False
                 got = True  # the owed Enter completed a delivery: it counts as activity like any other
@@ -328,7 +372,7 @@ class Watcher:
             atomic_json(self.seen_path, sorted(self.seen))
             got = True
             time.sleep(0.5)
-            if self.tm("send-keys", "-t", t, "Enter").returncode != 0:
+            if self.enter(t).returncode != 0:
                 print(now(), "Enter failed", n, "will retry the Enter only", file=sys.stderr, flush=True)
                 self.errors += 1
                 break
