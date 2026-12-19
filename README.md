@@ -16,7 +16,7 @@ Fleet uses Claude Code for reasoning, delegation, and native scheduling. Its pur
 
 - **Continuity:** lanes can receive more work without starting a new conversation for every assignment. The ledger survives session closure and machine restarts.
 - **Coordination:** a coordinator can distribute independent work, see blocked items, receive requests for decisions, and review reported outcomes.
-- **Visibility:** the read-only lane map exposes requests, lanes, item status, and verdicts without giving the viewer write access.
+- **Visibility:** the read-only lane map exposes requests, lanes, item status, and verdicts without giving the viewer write access. Cleared lanes, and requests whose lanes are all cleared, are hidden until you follow its "show cleared (n)" link, so the map stays the size of the live work.
 - **Separation:** source code moves through source control; the ledger carries coordination data rather than source files. Coordinator and execution machines do not need direct network access to one another.
 
 The intended deployment is one execution host running the lanes, with one or more coordinator sessions on the same or other machines.

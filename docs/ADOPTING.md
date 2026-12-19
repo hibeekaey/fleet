@@ -12,7 +12,7 @@ Claude Code owns planning, delegation, and native scheduling. Fleet supplies the
 | Coordinator | Any person's terminal session that writes requests and lane items with `fleet-ledger` | Any machine with the config file |
 | Lane watcher | `fleet-lane-watch`: starts one agent session per lane with work, types new messages into it, clears a lane idle for `idle_days` | The lane machine, as a user service |
 | Lane | A long-running Claude Code chat in tmux (`lane-<slug>`), working in `~/lanes/<slug>/`; it reads its items, does the work, and reports each item's status and verdict back to the ledger | The lane machine |
-| Lane map | `fleet-ledger-map`: a read-only web page of requests, lanes and items; each lane folds open to show its items | Any machine, port 4310 |
+| Lane map | `fleet-ledger-map`: a read-only web page of requests, lanes and items; each lane folds open to show its items. Cleared lanes, and a request whose lanes are all cleared, are hidden; "show cleared (n)" (`?cleared=1`, keeping `?token=`) shows them, and the counts follow what is on the page | Any machine, port 4310 |
 | Coordinator watch | `fleet-coord-watch`: prints one line per event (a lane message, a blocked item, an item whose verdict says it waits on the coordinator, a finished or cleared lane, a lane with no item progress for 45 minutes); run it under the coordinator session's Monitor tool so each line wakes the coordinator | A coordinator's machine |
 | Coordinator hook | `fleet-coord-hook`: a Claude Code hook the installer adds for the `coordinator` role; in a session marked as a coordinator it tells the session to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires | A coordinator's machine |
 
