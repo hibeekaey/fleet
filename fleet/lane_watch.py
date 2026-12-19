@@ -85,10 +85,13 @@ def plain(pane):
 def input_text(pane):
     """The text typed into Claude Code's input box but not sent, from a pane captured with escapes (-e); '' if none.
     The dim hint an empty box shows is not input."""
-    lines = [x.rstrip() for x in pane.splitlines() if plain(x).strip()][-6:]
-    for a, b in zip(lines, lines[1:], strict=False):
-        if RULE.match(plain(a)) and INPUT.match(plain(b)):
-            return plain(DIM.sub("", b)).replace("\u00a0", " ").strip().lstrip("\u276f").strip()
+    lines = [x.rstrip() for x in pane.splitlines() if plain(x).strip()][-20:]
+    rules = [i for i, x in enumerate(lines) if RULE.match(plain(x))]
+    for top, bottom in reversed(list(zip(rules, rules[1:], strict=False))):
+        # the box: a rule, the input line, its wrapped rows, a closing rule; a dialog's options have no rule below
+        if bottom - top >= 2 and INPUT.match(plain(lines[top + 1])):
+            rows = [plain(DIM.sub("", x)).replace("\u00a0", " ").strip() for x in lines[top + 1 : bottom]]
+            return " ".join(rows).lstrip("\u276f").strip()
     return ""
 
 
@@ -295,7 +298,7 @@ class Watcher:
                 return r
             time.sleep(wait)
             c = self.tm("capture-pane", "-e", "-p", "-t", tgt)
-            if c.returncode != 0 or busy(c.stdout) or not input_text(c.stdout):
+            if c.returncode != 0 or busy(c.stdout) or prompt_text(c.stdout) or not input_text(c.stdout):
                 return r
             print(now(), "Enter did not register in", tgt, "sending it again", file=sys.stderr, flush=True)
         return r

@@ -253,6 +253,16 @@ def test_input_text_tells_unsent_text_from_the_empty_box_hint():
     assert input_text(EMPTY_BOX) == "" and prompt_text(EMPTY_BOX) == ""
     assert input_text(typed_box("Status check from the coordinator")) == "Status check from the coordinator"
     assert input_text("plain shell output\n$ ") == ""
+    stall = "Status check from the coordinator: you have been quiet for 30 minutes with open items. Say what you"
+    wrapped = (
+        "● Done.\n%s\n\x1b[39m❯\u00a0%s\n  are waiting on; if a tool or verifier run has hung, stop it\n"
+        "  and run it again.\n%s\n%s\n  ● main\n  ◯ general-purpose (+1) running\n"
+        % (RULE_LINE, stall[:76], RULE_LINE, FOOT)
+    )
+    got = input_text(wrapped)
+    assert got.startswith("Status check") and got.endswith("run it again."), "wrapped input under a task panel"
+    dialog = "%s\n\n\x1b[39m❯ 1. Yes\n  2. No\n  enter to confirm · esc to cancel\n" % RULE_LINE
+    assert input_text(dialog) == "", "a dialog's option line is not input: no rule closes it"
 
 
 def scripted(panes, sent):
@@ -262,6 +272,7 @@ def scripted(panes, sent):
         if a[0] == "send-keys":
             sent.append(a[-1])
         if a[0] == "capture-pane":
+            assert "-e" in a, "without escapes the empty box's dim hint reads as typed text"
             return SimpleNamespace(returncode=0, stdout=panes.pop(0) if len(panes) > 1 else panes[0], stderr="")
         if a[0] == "display-message":
             return SimpleNamespace(returncode=0, stdout=str(int(time.time()) - 600), stderr="")
