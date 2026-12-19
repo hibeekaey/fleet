@@ -73,6 +73,8 @@ Claude Code is a deliberate execution environment, not a temporary limitation aw
 
 The lane command is configurable, with Opus at medium effort and `bypassPermissions` as the default. A lane can invoke Codex or another configured verifier; Fleet does not prescribe the verifier's model or reasoning effort. The coordinator must evaluate verification evidence, not assume a successful verdict proves the intended outcome.
 
+Lanes run unattended, so a lane never waits at a prompt: it asks only through `fleet-ledger ask`, which reaches the coordinator's watch within a minute. On a lane machine the installer adds `fleet-lane-guard` to Claude Code, which refuses AskUserQuestion and entering plan mode in any session under `lanes.home` and points it at `fleet-ledger ask`. Should a lane's pane still stop at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` writes a `prompt` message to the ledger, once per distinct prompt, and `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>` so the coordinator answers it.
+
 Ledger writes use conditional updates. Inbox delivery is at least once, so an interrupted delivery can repeat a message. Reconcile existing work before repeating side effects. If an execution host needs replacing, ownership can be reassigned explicitly. Use trusted hosts with appropriate credentials and scope; Fleet does not enforce a separate agent permission policy.
 
 For setup and recovery procedures, see [docs/ADOPTING.md](docs/ADOPTING.md).
@@ -101,6 +103,7 @@ See [using the projects together](https://github.com/hibeekaey/agentic-engineeri
 | `fleet-store` | Read the store directly (`ls`, `cat`, `grep` by bucket path, e.g. `fleet-store ls ledger/messages`) with the package's own client; no rclone |
 | `fleet-coord-watch` | Print one line per lane event for a coordinator session |
 | `fleet-coord-hook` | Keep a coordinator session's watch running |
+| `fleet-lane-guard` | Refuse dialogs (AskUserQuestion, plan mode) in a lane session; the lane asks through `fleet-ledger ask` (lane machine) |
 
 ## License
 

@@ -22,12 +22,18 @@ Restart-safe: one watcher per lane home (a lock in lanes.home), lane sessions ar
 so a restarted watcher adopts them instead of starting them again, and the delivery record and
 start attempts are written atomically after every change. --once runs one pass and exits 1 if it failed; 30 failed passes in a row stop the
 watcher with exit 1 so the service manager restarts it and the failure shows.
-Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, so the agent is ready to read them."""
+Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, so the agent is ready to read them.
+A lane pane that has sat quiet for PROMPT_QUIET_S seconds with an interactive prompt at its bottom (a Claude Code
+dialog, trust, permission or y/n question) gets a prompt message in the ledger for the coordinators, once per distinct
+prompt (recorded in lanes.home/.prompts.json, so a restarted watcher does not repeat it); no stall check is typed into
+a pane that shows a prompt, since its Enter would pick the dialog's default answer."""
 
 import calendar
 import fcntl
+import hashlib
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -43,6 +49,36 @@ START_RETRY_S = float(os.environ.get("FLEET_LANE_RETRY_S", "60"))
 MAX_FAILS = 30
 START_CHECK_S = 1.0
 SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
+PROMPT_QUIET_S = float(os.environ.get("FLEET_PROMPT_QUIET_S", "20"))
+PROMPT_LINES = 10  # the prompt text reported: the bottom of the pane
+PROMPT_AT = (
+    3  # a prompt waits in the last lines (a dialog's footer, a shell's read); the same words higher up are output
+)
+PROMPT = re.compile(
+    r"esc to cancel|enter to (confirm|select)|do you want to proceed|would you like to proceed|trust (this|the) "
+    r"(folder|files)|press enter to continue|\((y/n|yes/no)\)|\[(y/n)\]|type something",
+    re.I,
+)
+RULE = re.compile(r"^[\s\u2500-\u257f-]*$")
+INPUT = re.compile(r"^\s*\u276f")
+BUSY = re.compile(
+    r"esc to interrupt", re.I
+)  # Claude Code's footer while it works; a working session waits on nothing  # Claude Code's input line, the agent's own prompt between two rules
+
+
+def idle_box(lines):
+    """True when the bottom of the pane is Claude Code's input box: a rule, then the input line."""
+    return any(RULE.match(a) and INPUT.match(b) for a, b in zip(lines, lines[1:], strict=False))
+
+
+def prompt_text(pane):
+    """The prompt at the bottom of a pane's text, or '' when none waits there."""
+    lines = [x.rstrip() for x in pane.splitlines() if x.strip()][-PROMPT_LINES:]
+    if any(BUSY.search(x) for x in lines) or idle_box(lines[-5:]):
+        return ""
+    if not any(PROMPT.search(x) for x in lines[-PROMPT_AT:]):
+        return ""
+    return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
 
 def epoch(t):
@@ -94,6 +130,9 @@ class Watcher:
         self.pending = pend if isinstance(pend, dict) else {}
         self.errors = 0
         self.tried = self._load(self.tried_path, {})
+        self.prompts_path = os.path.join(self.home, ".prompts.json")
+        pr = self._load(self.prompts_path, {})
+        self.prompts = pr if isinstance(pr, dict) else {}
 
     @staticmethod
     def _load(p, empty):
@@ -220,6 +259,34 @@ class Watcher:
             0,
         )
         print(now(), "stall", n, flush=True)
+
+    def prompted(self, slug, n, act):
+        """True when the lane's pane waits on a prompt; a new one is written to the ledger once, as kind prompt."""
+        if not act or time.time() - act < PROMPT_QUIET_S:
+            return False  # a prompt sits still; a pane still printing is working, whatever its text says
+        r = self.tm("capture-pane", "-p", "-t", "=" + n + ":")
+        text = prompt_text(r.stdout) if r.returncode == 0 else ""
+        if not text:
+            if slug in self.prompts:
+                self.prompts.pop(slug)
+                atomic_json(self.prompts_path, self.prompts)
+            return False
+        key = hashlib.sha1(re.sub(r"\d+", "#", text).encode()).hexdigest()[:12]
+        if self.prompts.get(slug) != key:
+            try:
+                self.st.write(
+                    "messages/%s-%s-lane.json" % (msg_stamp(), slug),
+                    {"at": now(), "from_lane": slug, "item": "", "kind": "prompt", "words": text},
+                    0,
+                )
+            except Exception as e:  # reported on a later pass; the other lanes go on
+                print(now(), "prompt report failed", n, repr(e), file=sys.stderr, flush=True)
+                self.errors += 1
+                return True
+            self.prompts[slug] = key
+            atomic_json(self.prompts_path, self.prompts)
+            print(now(), "prompt", n, text[:120], flush=True)
+        return True
 
     def deliver(self, slug):
         n, got = "lane-" + slug, False
@@ -362,7 +429,8 @@ class Watcher:
                     print(now(), n, s, "->", new, flush=True)
                 if got or (new == "running" and s != "running"):
                     self.woke[slug] = time.time()
-                if s == "running" and openw:
+                waiting = self.prompted(slug, n, act)
+                if s == "running" and openw and not waiting:
                     self.stall(slug, n, act)
                 if time.time() - last > self.idle_s:
                     if self.tm("kill-session", "-t", "=" + n).returncode != 0 and self.alive(n):
@@ -370,6 +438,8 @@ class Watcher:
                         self.errors += 1
                         continue
                     update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+                    if self.prompts.pop(slug, None) is not None:  # a restarted lane at the same prompt is new
+                        atomic_json(self.prompts_path, self.prompts)
                     print(now(), "cleared", n, flush=True)
             elif s == "idle" and time.time() - epoch(lane.get("last_active")) > self.idle_s:
                 update(self.st, name, lambda c: dict(c, state="cleared", session=""))

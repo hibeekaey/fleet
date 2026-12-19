@@ -1,0 +1,63 @@
+"""fleet-lane-guard: a Claude Code PreToolUse hook that keeps a lane from opening a dialog nobody will answer.
+
+Claude Code runs it before AskUserQuestion and EnterPlanMode with the hook event as JSON on stdin. A lane
+(a session whose folder is under lanes.home) runs unattended in tmux, so such a dialog would stall it until someone
+attaches. For a lane the hook refuses the tool (exit 2) and tells the session to ask the coordinator with
+`fleet-ledger ask` instead. Any other session, and any input or config it cannot read, passes (exit 0).
+
+--home DIR overrides lanes.home from the fleet config."""
+
+import argparse
+import json
+import os
+import sys
+
+TOOLS = ("AskUserQuestion", "EnterPlanMode")  # ExitPlanMode passes: a lane already in plan mode must get out
+
+REFUSAL = (
+    "Blocked: {tool} opens a dialog, and lane {slug} runs unattended in tmux, so nobody would answer it. "
+    'Ask the coordinator instead: `fleet-ledger ask {slug} "<question, options and your recommendation>" '
+    '--item "<item title>"` (drop --item if it blocks nothing). Then carry on with any other eligible work; '
+    "the answer is typed into this session. Never use plan mode in a lane: plan in text, then act."
+)
+
+
+def lane_of(cwd, home):
+    """The lane slug when cwd is inside a lane folder under home, else ''."""
+    if not cwd or not home:
+        return ""
+    home = os.path.realpath(os.path.expanduser(home))
+    rel = os.path.relpath(os.path.realpath(cwd), home)
+    if rel == "." or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return ""
+    return rel.split(os.sep)[0]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="fleet-lane-guard", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--home", default="", help="the lanes home (default: lanes.home from the fleet config)")
+    g = ap.parse_args(argv)
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(event, dict):
+            return 0
+        home = g.home
+        if not home:
+            from . import config
+
+            home = config.load()["lanes"]["home"]
+        slug = lane_of(str(event.get("cwd") or ""), home)
+        tool = str(event.get("tool_name") or "")
+    except (Exception, SystemExit) as e:  # a broken guard must never block a session
+        print("fleet-lane-guard: %r" % (e,), file=sys.stderr)
+        return 0
+    if not slug or tool not in TOOLS:
+        return 0
+    print(REFUSAL.format(tool=tool, slug=slug), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

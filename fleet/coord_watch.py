@@ -2,6 +2,8 @@
 
 Run it under the coordinator session's monitor, so each printed line wakes the coordinator, which routes it.
 Reads the ledger every --poll seconds and prints one line per new event:
+  PROMPT <lane> | prompt text           a lane's pane waits on an interactive prompt nobody will answer (answer it:
+                                        fleet-ledger send <lane> "...", or attach to its tmux session)
   MSG <lane> <kind> | words             a lane wrote messages/*-lane.json (question, blocked, stalled)
   BLOCKED <lane> | item | verdict       an item turned blocked or says NEED FROM COORDINATOR (again if the verdict changes)
   WAITING <lane> | item | verdict       an open item whose verdict says it waits on the coordinator (again if it changes)
@@ -63,7 +65,10 @@ def scan(st, S, stall_s, say, save=lambda: None, t=None):
             m = st.read(name)[0]
         except NotFound:
             continue
-        say("MSG %s %s | %s" % (m.get("from_lane"), m.get("kind"), (m.get("words") or "")[:400]))
+        if m.get("kind") == "prompt":
+            say("PROMPT %s | %s" % (m.get("from_lane"), (m.get("words") or "")[:600]))
+        else:
+            say("MSG %s %s | %s" % (m.get("from_lane"), m.get("kind"), (m.get("words") or "")[:400]))
         S["msgs"].append(base)
         save()
     blk = set(S["blocked"])

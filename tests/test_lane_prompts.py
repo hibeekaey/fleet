@@ -1,0 +1,234 @@
+"""Lanes never sit on a prompt: the guard refuses dialogs in a lane, the watcher reports a prompt it sees."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+from conftest import SRC, run
+
+ASK = (
+    "  Do you prefer tea or coffee?\n  ❯ 1. Tea\n    2. Coffee\n    3. Type something else\n"
+    "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n"
+)
+TRUST = (
+    "─" * 40 + "\n Trust this folder?\n /x\n Files here can run code without asking. Learn more\n"
+    " ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n"
+)
+IDLE = (
+    "● Done.\n✻ Churned for 8s\n"
+    + "─" * 40
+    + "\n❯ \n"
+    + "─" * 40
+    + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+)
+
+
+def guard(event, *args, env=None):
+    return subprocess.run(
+        [sys.executable, "-m", "fleet.lane_guard", *args],
+        input=event if isinstance(event, str) else json.dumps(event),
+        capture_output=True,
+        text=True,
+        env=env or dict(os.environ, PYTHONPATH=SRC),
+    )
+
+
+def test_guard_refuses_dialogs_in_a_lane_only(tmp_path):
+    home = tmp_path / "lanes"
+    (home / "a" / "sub").mkdir(parents=True)
+    for tool in ("AskUserQuestion", "EnterPlanMode"):
+        r = guard({"cwd": str(home / "a" / "sub"), "tool_name": tool}, "--home", str(home))
+        assert r.returncode == 2 and "fleet-ledger ask a" in r.stderr, (tool, r.stderr)
+    assert guard({"cwd": str(home / "a"), "tool_name": "Bash"}, "--home", str(home)).returncode == 0
+    assert guard({"cwd": str(home), "tool_name": "AskUserQuestion"}, "--home", str(home)).returncode == 0
+    assert guard({"cwd": str(tmp_path), "tool_name": "AskUserQuestion"}, "--home", str(home)).returncode == 0
+    assert (
+        guard({"cwd": str(tmp_path) + "/lanes-other", "tool_name": "AskUserQuestion"}, "--home", str(home)).returncode
+        == 0
+    )
+    assert guard("{not json", "--home", str(home)).returncode == 0, "a broken event never blocks"
+
+
+def test_guard_reads_lanes_home_from_the_config_and_fails_open(env, tmp_path):
+    e = {k: v for k, v in env.items() if not k.startswith("_")}
+    lane_dir = os.path.join(env["_tmp"], "lanes", "b")
+    assert guard({"cwd": lane_dir, "tool_name": "AskUserQuestion"}, env=e).returncode == 2
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[lanes\n")
+    r = guard({"cwd": lane_dir, "tool_name": "AskUserQuestion"}, env=dict(e, FLEET_CONFIG=str(bad)))
+    assert r.returncode == 0, "an unreadable config never blocks"
+
+
+def test_hook_setup_adds_and_removes_the_guard_without_touching_the_coordinator_hook(tmp_path):
+    p = tmp_path / "settings.json"
+
+    def go(*a):
+        r = subprocess.run(
+            [sys.executable, "-m", "fleet.claude_hook_setup", "--settings", str(p), *a],
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, PYTHONPATH=SRC),
+        )
+        return r.stdout.strip()
+
+    assert go("--command", "/b/fleet-coord-hook", "--add") == "changed"
+    coord_only = json.loads(p.read_text())
+    assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--add") == "changed"
+    s = json.loads(p.read_text())
+    assert s["hooks"]["PreToolUse"] == [
+        {
+            "matcher": "AskUserQuestion|EnterPlanMode",
+            "hooks": [{"type": "command", "command": "/b/fleet-lane-guard --home /l", "timeout": 10}],
+        }
+    ]
+    assert s["hooks"]["UserPromptSubmit"] == coord_only["hooks"]["UserPromptSubmit"]
+    assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--add") == "unchanged"
+    assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--remove") == "changed"
+    assert json.loads(p.read_text()) == coord_only
+
+
+def test_prompt_text_finds_dialogs_at_the_bottom_only():
+    from fleet.lane_watch import prompt_text
+
+    assert "tea or coffee" in prompt_text(ASK) and "Trust this folder" in prompt_text(TRUST)
+    assert prompt_text("Continue? [y/N] ")
+    assert prompt_text(IDLE) == ""
+    assert guard_free("● Bash(apt-get install x)\n  Do you want to continue? [Y/n] Abort.\n" + IDLE)
+    assert guard_free("● Shall I force-push? Do you want to proceed? (y/n) I asked the coordinator.\n" + IDLE)
+    assert prompt_text("the docs say: press Enter to continue\n" + "output\n" * 12 + IDLE) == "", "only the bottom"
+
+
+def test_a_busy_session_showing_prompt_words_is_not_a_prompt():
+    busy = (
+        "● Bash(fleet-ledger ask a 'Do you want to proceed? (y/n)')\n  enter to confirm · esc to cancel\n"
+        "✻ Working… (12s · esc to interrupt)\n"
+    )
+    assert guard_free(busy), "a pane whose footer says esc to interrupt is working, not waiting"
+    assert guard_free(ASK.replace("esc to cancel", "esc to cancel\n✻ Thinking… (esc to interrupt)"))
+
+
+def guard_free(text):
+    from fleet.lane_watch import prompt_text
+
+    return prompt_text(text) == ""
+
+
+def pane(text, activity):
+    def tm(*a, **k):
+        if a[0] == "capture-pane":
+            return SimpleNamespace(returncode=0, stdout=text[0], stderr="")
+        if a[0] == "display-message":
+            return SimpleNamespace(returncode=0, stdout=str(activity), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return tm
+
+
+def prompt_msgs(env):
+    d = os.path.join(env["_tmp"], "store", "ledger", "messages")
+    out = []
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        m = json.load(open(os.path.join(d, f)))
+        if m.get("kind") == "prompt":
+            out.append(m)
+    return out
+
+
+def test_watcher_reports_each_prompt_once_and_never_nudges_into_it(env):
+    from fleet import config, lane_watch
+
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--state", "running")
+    cfg = config.load()
+    text = [ASK]
+    typed = []
+
+    def watcher():
+        w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+        w.stall_s, w.started_at = 60, time.time() - 3600
+        base = pane(text, int(time.time()) - 600)
+
+        def tm(*a, **k):
+            if a[0] == "send-keys":
+                typed.append(a)
+            return base(*a, **k)
+
+        w.tm, w.deliver = tm, (lambda slug: False)
+        return w
+
+    w = watcher()
+    w.stage()
+    w.stage()
+    watcher().stage()  # a restarted watcher does not report it again
+    msgs = prompt_msgs(env)
+    assert len(msgs) == 1 and msgs[0]["from_lane"] == "a" and "tea or coffee" in msgs[0]["words"]
+    assert typed == [], "no status check is typed into a dialog"
+    text[0] = TRUST
+    w.stage()
+    assert len(prompt_msgs(env)) == 2, "a different prompt is reported"
+    text[0] = IDLE
+    w.stage()
+    assert len(prompt_msgs(env)) == 2 and len(typed) == 2, "the prompt is gone: the stall check goes in again"
+    text[0] = TRUST
+    w.stage()
+    assert len(prompt_msgs(env)) == 3, "the same prompt coming back is a new one"
+    r = run(env, "coord_watch", "--once")
+    assert r.stdout.count("PROMPT a | ") == 3 and "Trust this folder" in r.stdout and "MSG a prompt" not in r.stdout
+
+
+def test_a_busy_pane_is_not_a_prompt(env):
+    from fleet import config, lane_watch
+
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--state", "running")
+    cfg = config.load()
+    w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+    w.tm, w.deliver = pane([ASK], int(time.time())), (lambda slug: False)
+    w.stage()
+    assert prompt_msgs(env) == [], "a pane that just printed is still working"
+
+
+def test_a_real_lane_waiting_at_a_shell_prompt_is_reported(env, monkeypatch):
+    from fleet import config, lane_watch
+
+    monkeypatch.setenv("FLEET_LANE_CMD", "sh -c 'printf \"Continue? [y/N] \"; read x; clear; echo working; sleep 600'")
+    monkeypatch.setattr(lane_watch, "PROMPT_QUIET_S", 1)
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    cfg = config.load()
+    w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+    w.stage()  # starts lane-a in the test's tmux server
+    deadline = time.time() + 15
+    while not prompt_msgs(env) and time.time() < deadline:
+        time.sleep(0.5)
+        w.stage()
+    msgs = prompt_msgs(env)
+    assert len(msgs) == 1 and "Continue? [y/N]" in msgs[0]["words"]
+    subprocess.run(["tmux", "-L", env["_sock"], "send-keys", "-t", "=lane-a:", "y", "Enter"], check=True)
+    time.sleep(2)
+    w.stage()
+    assert "a" not in w.prompts and len(prompt_msgs(env)) == 1
+
+
+def test_default_prompt_tells_a_lane_to_ask_only_through_the_ledger():
+    from fleet import config
+
+    p = config.DEFAULT_PROMPT.format(lane_name="L", lane_slug="x", request_name="R", request_words="W")
+    assert "Ask only through `fleet-ledger ask`" in p and "AskUserQuestion" in p and "plan mode" in p
+
+
+def test_readme_says_lanes_ask_only_through_the_ledger():
+    readme = open(os.path.join(SRC, "README.md")).read()
+    assert "fleet-lane-guard" in readme and "only through `fleet-ledger ask`" in readme
+
+
+def test_a_done_when_may_hold_a_pipe(env):
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|prints PROMPT <lane> | text")
+    d = json.loads(run(env, "ledger", "lane", "a").stdout)
+    assert d["items"][0]["done_when"] == "prints PROMPT <lane> | text"
