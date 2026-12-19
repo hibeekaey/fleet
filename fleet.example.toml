@@ -18,6 +18,9 @@ host = ""                  # this machine's id in the ledger; empty uses the hos
 # prompt = "..."           # lane start prompt; placeholders {lane_name} {lane_slug} {request_name} {request_words}
 stall_minutes = 30         # a running lane with open items and no activity this long gets a status check typed in
 # stall_message = "..."    # that status check; placeholder {minutes}
+path = []                  # folders put first on a lane's PATH (a lane shell never activates mise, nvm or asdf);
+                           # empty uses ~/.local/share/mise/shims when that folder exists
+tools = []                 # commands every lane needs, e.g. ["gh", "gcloud"]; the install fails if a lane could not find one
 
 [map]
 bind = "127.0.0.1"         # any other address needs token below

@@ -221,9 +221,16 @@ if "lanes" in roles and not cloud_only and not any(e.startswith("lanes.command")
     c0 = (shlex.split(str(L["command"])) or [""])[0]; w = shutil.which(c0) if c0 else None
     if w and re.search(r"[\s%]", os.path.dirname(os.path.abspath(w))):
         errs.append("lanes.command %s lives in a folder with a space or %%, which a systemd PATH cannot hold; link it from a plain folder" % w)
+lane_dirs = [d for d in L.get("path", []) if isinstance(d, str)] if isinstance(L.get("path"), list) else []
+lane_tools = [t for t in L.get("tools", []) if isinstance(t, str)] if isinstance(L.get("tools"), list) else []
+for d in lane_dirs:
+    if re.search(r"[\s%\\\"'$`]", d): errs.append("lanes.path folder %r has a space, %%, backslash, quote, $ or `, which a systemd PATH cannot hold" % d)
+for t in lane_tools:
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+", t): errs.append("lanes.tools entry %r is not a plain command name" % t)
 for e in errs: print("ERR " + shlex.quote(e))
 out = dict(BACKEND=s["backend"], BUCKET=s["bucket"], PREFIX=s["prefix"], CREDS=s["credentials"], STORE_PATH=s["path"],
            LANE_HOME=L["home"], LANE_CMD0=((lambda c: (shlex.split(c) or [""])[0])(str(L["command"])) if not errs else ""), MAP_PORT=str(m["port"]), MAP_CREDS=m["credentials"],
+           LANE_PATH=":".join(lane_dirs), LANE_TOOLS=" ".join(lane_tools),
            ROLES=" ".join(roles), CLOUD="1" if cloud else "0", PROJECT=str(inst["project"]),
            LOCATION=str(inst["location"]), SA=inst["service_account"], MAP_SA=inst["map_service_account"], RETAIN=str(inst["retention_days"]))
 for k, v in out.items(): print("C_%s=%s" % (k, shlex.quote(str(v))))
@@ -239,6 +246,20 @@ if [ -n "$ERRS" ]; then
 fi
 eval "$(printf '%s\n' "$OUT" | grep '^C_')"
 has_role() { case " $C_ROLES " in *" $1 "*) return 0 ;; esac; return 1; }
+# the PATH the services and lane sessions get: lanes.path, the tools folder ($1), the folders of the lane command and
+# its usual helpers as found now, then the system folders
+lane_env_path() {
+  local out="" d c p
+  add() { case "$1" in /*) case ":$out:" in *":$1:"*) ;; *) out=${out:+$out:}$1 ;; esac ;; esac; }
+  IFS=: read -ra _lp <<< "$C_LANE_PATH"; for d in "${_lp[@]}"; do add "$d"; done
+  add "$1"
+  for c in "$C_LANE_CMD0" tmux git codex node; do
+    [ -n "$c" ] || continue; p=$(command -v "$c" 2>/dev/null || true)
+    case "$p" in *[[:space:]%]*) continue ;; /*) add "$(dirname "$p")" ;; esac
+  done
+  for d in /usr/local/bin /usr/bin /bin; do add "$d"; done
+  printf '%s' "$out"
+}
 
 if [ "$C_CLOUD" = 1 ]; then
   command -v gcloud >/dev/null 2>&1 || bad "install.manage_cloud is true but gcloud is not installed (https://cloud.google.com/sdk/docs/install), or pass --skip-cloud"
@@ -304,6 +325,14 @@ if [ "$CLOUD_ONLY" != 1 ]; then
   fi
   if has_role lanes && [ "$C_LANE_CMD0" != claude ] && ! command -v "$C_LANE_CMD0" >/dev/null 2>&1; then
     bad "lanes.command starts with $C_LANE_CMD0, which is not on PATH"
+  fi
+  # a lane shell does not read your profile (no mise, nvm or asdf activation): its tools must resolve on the PATH the
+  # watcher gives it, which is lanes.path and then the service PATH below
+  if has_role lanes; then
+    LANE_ENV_PATH=$(lane_env_path "$HOME/.local/bin")
+    for t in $C_LANE_TOOLS; do
+      (PATH=$LANE_ENV_PATH; command -v "$t" >/dev/null 2>&1) || bad "lanes.tools has $t, which a lane cannot find on its PATH ($LANE_ENV_PATH); add the folder that holds it to lanes.path"
+    done
   fi
   if ! command -v uv >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/uv" ] || { has_role lanes && [ "$C_LANE_CMD0" = claude ] && ! command -v claude >/dev/null 2>&1; }; then
     command -v curl >/dev/null 2>&1 || bad "curl is needed to install uv and Claude Code"
@@ -461,13 +490,7 @@ fi
 # ---- systemd user services ----
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-UNIT_PATH=$BIN
-for c in "$C_LANE_CMD0" tmux git codex node; do
-  [ -n "$c" ] || continue; p=$(command -v "$c" 2>/dev/null || true)
-  case "$p" in *[[:space:]%]*) continue ;; esac
-  case "$p" in /*) d=$(dirname "$p"); case ":$UNIT_PATH:" in *":$d:"*) ;; *) UNIT_PATH=$UNIT_PATH:$d ;; esac ;; esac
-done
-for d in /usr/local/bin /usr/bin /bin; do case ":$UNIT_PATH:" in *":$d:"*) ;; *) UNIT_PATH=$UNIT_PATH:$d ;; esac; done
+UNIT_PATH=$(lane_env_path "$BIN")
 
 WANT_UNITS=""
 has_role lanes && WANT_UNITS="$WANT_UNITS fleet-lane-watch"

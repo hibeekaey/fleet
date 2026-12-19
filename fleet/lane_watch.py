@@ -1,6 +1,7 @@
 """fleet-lane-watch: reads the ledger and keeps one long-running agent session per lane with work.
 
-Queued lane -> tmux session lane-<slug> running lanes.command in lanes.home/<slug> -> state running.
+Queued lane -> tmux session lane-<slug> running lanes.command in lanes.home/<slug>, with lanes.path at the front of its
+PATH -> state running.
 New inbox object -> typed into the lane's session and recorded once tmux accepted the text (at least once:
 a kill between typing and recording types that one message again); the Enter follows half a second later
 (so the agent does not read the pair as a paste). The lane is marked as owing the Enter of that message before its
@@ -80,6 +81,7 @@ class Watcher:
         self.sock = ["-L", L["tmux_socket"]] if L["tmux_socket"] else []
         self.stall_s, self.stall_msg, self.nudged = float(L["stall_minutes"]) * 60, L["stall_message"], {}
         self.host = L["host"] or socket.gethostname()
+        self.path = config.lane_path(cfg)  # lanes.path first: tools a lane shell would not find on its own
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
         self.prefix = cfg["store"]["prefix"]
@@ -156,7 +158,7 @@ class Watcher:
         cmd = (
             self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
         )
-        r = self.tm("new-session", "-d", "-s", n, "-c", wd, cmd)
+        r = self.tm("new-session", "-d", "-s", n, "-e", "PATH=" + self.path, "-c", wd, cmd)
         if r.returncode != 0:
             if self.alive(n):
                 self.mark_started(slug)
