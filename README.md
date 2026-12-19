@@ -98,6 +98,7 @@ See [using the projects together](https://github.com/hibeekaey/agentic-engineeri
 | `fleet-ledger` | Write messages, requests and lane items; read the ledger |
 | `fleet-lane-watch` | Run one agent session per lane with work (lane machine) |
 | `fleet-ledger-map` | Serve the read-only lane map |
+| `fleet-store` | Read the store directly (`ls`, `cat`, `grep` by bucket path, e.g. `fleet-store ls ledger/messages`) with the package's own client; no rclone |
 | `fleet-coord-watch` | Print one line per lane event for a coordinator session |
 | `fleet-coord-hook` | Keep a coordinator session's watch running |
 

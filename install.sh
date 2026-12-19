@@ -420,6 +420,10 @@ PKG_SUM=$(cd "$PKG_DIR" && { echo pyproject.toml; find fleet -type f -name '*.py
 BIN=$(uv tool dir --bin)
 if [ -x "$BIN/fleet-ledger" ] && [ "$(cat "$STATE/package.sha256" 2>/dev/null)" = "$PKG_SUM" ]; then ok "fleet tools in $BIN"
 else
+  # an older hand-written fleet-store (an rclone wrapper) in the same folder would stop uv: keep it aside
+  if [ -e "$BIN/fleet-store" ] && ! [ -L "$BIN/fleet-store" ]; then
+    mv "$BIN/fleet-store" "$BIN/fleet-store.pre-fleet" && did "the old $BIN/fleet-store moved to fleet-store.pre-fleet"
+  fi
   uv tool install --quiet --reinstall --python '>=3.11' "$PKG_DIR" >/dev/null 2>&1 || uv tool install --reinstall --python '>=3.11' "$PKG_DIR" || die "uv could not install the fleet package"
   printf '%s\n' "$PKG_SUM" > "$STATE/package.sha256"; did "fleet tools installed in $BIN"; PKG_CHANGED=1
 fi
@@ -428,6 +432,8 @@ case ":$PATH:" in *":$BIN:"*) ;; *) say "add $BIN to PATH in your shell profile 
 # ---- proof: the tools read the store with the new config, before the config, hook or services change ----
 if ! SHOW=$(FLEET_CONFIG=${SRC:-$TARGET} "$BIN/fleet-ledger" show 2>&1); then die "the fleet tools could not read the store with ${SRC:-$TARGET} (nothing else was changed): $SHOW"; fi
 ok "store reachable ($(printf '%s\n' "$SHOW" | grep -c . || true) request and lane record(s))"
+if ! LS=$(FLEET_CONFIG=${SRC:-$TARGET} "$BIN/fleet-store" ls "${C_PREFIX}messages" 2>&1); then die "fleet-store could not list ${C_PREFIX}messages with ${SRC:-$TARGET} (nothing else was changed): $LS"; fi
+ok "fleet-store lists ${C_PREFIX}messages ($(printf '%s\n' "$LS" | grep -c . || true) message(s))"
 install_config
 
 # ---- the coordinator hook in Claude Code (coordinator role): a coordinator session keeps fleet-coord-watch running ----
