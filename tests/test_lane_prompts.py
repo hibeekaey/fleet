@@ -232,3 +232,105 @@ def test_a_done_when_may_hold_a_pipe(env):
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|prints PROMPT <lane> | text")
     d = json.loads(run(env, "ledger", "lane", "a").stdout)
     assert d["items"][0]["done_when"] == "prints PROMPT <lane> | text"
+
+
+RULE_LINE = "\x1b[38;5;244m" + "─" * 40 + "\x1b[39m"
+FOOT = "  \x1b[38;5;211m⏵⏵ bypass permissions on\x1b[39m (shift+tab to cycle)"
+EMPTY_BOX = '● Done.\n%s\n\x1b[39m❯\u00a0\x1b[2mTry "create a util logging.py"\x1b[0m\n%s\n%s\n' % (
+    RULE_LINE,
+    RULE_LINE,
+    FOOT,
+)
+
+
+def typed_box(text):
+    return "● Done.\n%s\n\x1b[39m❯\u00a0%s\n%s\n%s\n" % (RULE_LINE, text, RULE_LINE, FOOT)
+
+
+def test_input_text_tells_unsent_text_from_the_empty_box_hint():
+    from fleet.lane_watch import input_text, prompt_text
+
+    assert input_text(EMPTY_BOX) == "" and prompt_text(EMPTY_BOX) == ""
+    assert input_text(typed_box("Status check from the coordinator")) == "Status check from the coordinator"
+    assert input_text("plain shell output\n$ ") == ""
+    stall = "Status check from the coordinator: you have been quiet for 30 minutes with open items. Say what you"
+    wrapped = (
+        "● Done.\n%s\n\x1b[39m❯\u00a0%s\n  are waiting on; if a tool or verifier run has hung, stop it\n"
+        "  and run it again.\n%s\n%s\n  ● main\n  ◯ general-purpose (+1) running\n"
+        % (RULE_LINE, stall[:76], RULE_LINE, FOOT)
+    )
+    got = input_text(wrapped)
+    assert got.startswith("Status check") and got.endswith("run it again."), "wrapped input under a task panel"
+    dialog = "%s\n\n\x1b[39m❯ 1. Yes\n  2. No\n  enter to confirm · esc to cancel\n" % RULE_LINE
+    assert input_text(dialog) == "", "a dialog's option line is not input: no rule closes it"
+
+
+def scripted(panes, sent):
+    """A tmux stand-in: each capture-pane returns the next pane in panes (the last one repeats)."""
+
+    def tm(*a, **k):
+        if a[0] == "send-keys":
+            sent.append(a[-1])
+        if a[0] == "capture-pane":
+            assert "-e" in a, "without escapes the empty box's dim hint reads as typed text"
+            return SimpleNamespace(returncode=0, stdout=panes.pop(0) if len(panes) > 1 else panes[0], stderr="")
+        if a[0] == "display-message":
+            return SimpleNamespace(returncode=0, stdout=str(int(time.time()) - 600), stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return tm
+
+
+def a_lane(env):
+    from fleet import config, lane_watch
+
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--state", "running")
+    cfg = config.load()
+    return lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+
+
+def test_an_enter_that_did_not_register_is_sent_again(env):
+    w = a_lane(env)
+    sent = []
+    w.tm = scripted([typed_box("Message from the coordinator: go"), EMPTY_BOX], sent)
+    assert w.enter("=lane-a:").returncode == 0
+    assert sent == ["Enter", "Enter"], "the text stayed in the box, so the Enter went again, once"
+    sent.clear()
+    w.tm = scripted([typed_box("go") + "✻ Working… (esc to interrupt)\n"], sent)
+    w.enter("=lane-a:")
+    assert sent == ["Enter"], "a working session took the text (a queued message is not unsent)"
+    sent.clear()
+    w.tm = scripted([typed_box("go")], sent)
+    w.enter("=lane-a:")
+    assert sent == ["Enter"] * 3, "never more than three Enters"
+
+
+def test_the_stall_check_and_a_delivery_confirm_their_enter(env):
+    w = a_lane(env)
+    w.stall_s, w.started_at = 60, time.time() - 3600
+    sent = []
+    w.tm = scripted([typed_box("Status check"), EMPTY_BOX], sent)
+    w.stall("a", "lane-a", int(time.time()) - 600)
+    assert sent[1:] == ["Enter", "Enter"]
+    run(env, "ledger", "send", "a", "hello")
+    sent.clear()
+    w.tm = scripted([typed_box("Message from the coordinator: hello"), EMPTY_BOX], sent)
+    assert w.deliver("a")
+    assert sent[1:] == ["Enter", "Enter"]
+
+
+def test_idle_lane_with_unsent_text_is_reported_as_a_prompt(env):
+    w = a_lane(env)
+    w.deliver = lambda slug: False
+    sent = []
+    w.tm = scripted([typed_box("Status check from the coordinator: quiet for 30 minutes")], sent)
+    w.stage()
+    w.stage()
+    msgs = prompt_msgs(env)
+    assert len(msgs) == 1 and "Unsent text in the input box" in msgs[0]["words"]
+    assert "quiet for 30 minutes" in msgs[0]["words"]
+    w.tm = scripted([typed_box("queued") + "✻ Working… (esc to interrupt)\n"], sent)
+    w.stage()
+    assert len(prompt_msgs(env)) == 1, "a working session with a queued message waits on nothing"
