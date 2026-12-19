@@ -11,6 +11,7 @@ fleet-lane-watch = "fleet.lane_watch:main"
 fleet-coord-watch = "fleet.coord_watch:main"
 fleet-coord-hook = "fleet.coord_hook:main"
 fleet-ledger-map = "fleet.ledger_map:main"
+fleet-store = "fleet.store_cli:main"
 
 [dependency-groups]
 dev = [
