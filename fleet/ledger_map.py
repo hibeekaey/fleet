@@ -5,7 +5,10 @@ credentials, map.credentials), serves GET and HEAD on three paths only, answers 
 never echoes errors, and sends a strict Content-Security-Policy. It binds map.bind (default 127.0.0.1) and refuses
 any other bind unless map.token is set; then every request, whatever its method, needs "Authorization: Bearer <token>"
 or ?token=<token>; a visit with a right ?token= sets an HttpOnly, SameSite=Strict cookie holding it, so the plain
-address works afterwards. The map speaks plain HTTP: off loopback, put it behind a TLS proxy so the token is not sent in clear."""
+address works afterwards. The map speaks plain HTTP: off loopback, put it behind a TLS proxy so the token is not sent in clear.
+
+Cleared lanes are hidden by default, and so is a request whose lanes are all cleared; the "show cleared (n)" link
+(?cleared=1, keeping ?token=) brings them back, and the counts at the top always match the lanes on the page."""
 
 import argparse
 import base64
@@ -41,6 +44,8 @@ summary{list-style:none;cursor:pointer;padding:12px 10px;margin:0 -10px;border-r
 @keyframes p{50%{opacity:.25}}@media (prefers-reduced-motion:reduce){.running i{animation:none}}
 .when{margin-left:auto;color:var(--mut);font-size:13px}.bar{height:6px;border-radius:99px;background:var(--soft);margin:10px 0 8px;overflow:hidden}.bar div{height:100%;background:var(--bar);border-radius:99px}
 ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:20px 1fr;gap:2px 6px;padding:5px 0}li .g{color:var(--mut)}li.done .g{color:var(--run)}li.doing .g{color:var(--acc)}li.blocked .g,li.blocked .t{color:var(--bad)}li .v{grid-column:2;color:var(--mut);font-size:13px}
+.tog{display:inline-block;margin:-8px 0 16px;padding:4px 10px;border-radius:8px;color:var(--mut);font-size:13px;text-decoration:none;cursor:pointer;transition:background .15s,color .15s}.tog:hover{background:var(--soft);color:var(--acc)}.tog:active{background:var(--line)}.tog:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.tog{transition:none}}
 """
 
 
@@ -65,22 +70,27 @@ class Map:
             self.cache.update(t=time.time(), d=d)
             return d
 
-    def page(self):
+    def page(self, show_cleared=False, token=""):
         d = self.read()
         lanes = {ln.get("slug"): ln for ln in d["lanes"]}
         out = []
-        n_run = sum(1 for ln in d["lanes"] if ln.get("state") == "running")
-        n_it = sum(len(ln.get("items", [])) for ln in d["lanes"])
-        n_dn = sum(1 for ln in d["lanes"] for i in ln.get("items", []) if i.get("status") == "done")
+        n_req = n_run = n_it = n_dn = n_clr = 0
         for r in sorted(d["requests"], key=lambda r: r.get("created", ""), reverse=True):
             rows = []
-            for s in r.get("lanes", []):
-                ln = lanes.get(s)
-                if not ln:
+            found = [(s, lanes[s]) for s in r.get("lanes", []) if s in lanes]
+            states = [cls(ln.get("state"), STATES, "queued") for _, ln in found]
+            n_clr += states.count("cleared")
+            if not show_cleared and found and all(st == "cleared" for st in states):
+                continue  # every lane of this request is cleared: the request goes with them
+            n_req += 1
+            for (s, ln), st in zip(found, states, strict=True):
+                if st == "cleared" and not show_cleared:
                     continue
-                st = cls(ln.get("state"), STATES, "queued")
                 items = ln.get("items", [])
                 done = sum(1 for i in items if i.get("status") == "done")
+                n_run += st == "running"
+                n_it += len(items)
+                n_dn += done
                 pct = int(100 * done / len(items)) if items else 0
                 li = "".join(
                     "<li class='%s'><span class=g>%s</span><span class=t>%s</span>%s</li>"
@@ -120,17 +130,29 @@ class Map:
             )
         stats = "".join(
             "<div class=stat><b>%s</b><span>%s</span></div>" % x
-            for x in ((len(d["requests"]), "Requests"), (n_run, "Running"), ("%d/%d" % (n_dn, n_it), "Items Done"))
+            for x in ((n_req, "Requests"), (n_run, "Running"), ("%d/%d" % (n_dn, n_it), "Items Done"))
         )
+        tog = ""
+        if n_clr:
+            q = urllib.parse.urlencode(
+                ([("cleared", "1")] if not show_cleared else []) + ([("token", token)] if token else [])
+            )
+            tog = "<a class=tog href='%s'>%s cleared (%d)</a>" % (
+                esc("/?" + q if q else "/"),
+                "hide" if show_cleared else "show",
+                n_clr,
+            )
+        empty = "<p class=sub>No requests yet</p>" if not n_clr or show_cleared else ""
         return (
             "<header><div><h1>Lane Map</h1><p class=sub>Every request and the lanes working it, live from the ledger</p></div>"
-            "<div class=stats>%s</div></header>%s" % (stats, "".join(out) or "<p class=sub>No requests yet</p>")
+            "<div class=stats>%s</div></header>%s%s" % (stats, tog, "".join(out) or empty)
         )
 
-    def full(self):
+    def full(self, show_cleared=False, token=""):
         return (
             "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>Lane Map</title><style>%s</style><main id=app>%s</main><script>%s</script>" % (CSS, self.page(), JS)
+            "<title>Lane Map</title><style>%s</style><main id=app>%s</main><script>%s</script>"
+            % (CSS, self.page(show_cleared, token), JS)
         )
 
 
@@ -235,14 +257,16 @@ def handler(m, token=""):
         def _get(self, head):
             if not self._authorized(head):
                 return
-            path = self.path.partition("?")[0]
+            path, _, query = self.path.partition("?")
+            q = dict(urllib.parse.parse_qsl(query))
+            view = (q.get("cleared") == "1", q.get("token", ""))
             try:
                 if path == "/state":
                     body, ct = json.dumps(m.read()).encode(), "application/json"
                 elif path == "/frag":
-                    body, ct = m.page().encode(), "text/html; charset=utf-8"
+                    body, ct = m.page(*view).encode(), "text/html; charset=utf-8"
                 elif path == "/":
-                    body, ct = m.full().encode(), "text/html; charset=utf-8"
+                    body, ct = m.full(*view).encode(), "text/html; charset=utf-8"
                 else:
                     return self._send(404, b"not found", "text/plain", head=head)
             except Exception as e:

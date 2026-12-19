@@ -1,7 +1,9 @@
 import hashlib
+import html
 import http.client
 import inspect
 import os
+import re
 import threading
 
 import pytest
@@ -193,3 +195,64 @@ def test_map_remembers_its_token_in_a_cookie(served):
         assert get("/", 'garbage="')[0] == 401
     finally:
         srv.shutdown()
+
+
+@pytest.fixture
+def cleared_map(env):
+    run(env, "ledger", "request", "old", "--name", "Old work", "--words", "w")
+    run(env, "ledger", "place", "gone-lane", "--name", "Gone", "--request", "old", "--item", "A|b")
+    run(env, "ledger", "set", "gone-lane", "--state", "cleared")
+    run(env, "ledger", "request", "mix", "--name", "Mixed work", "--words", "w")
+    run(env, "ledger", "place", "live-lane", "--name", "Live", "--request", "mix", "--item", "C|d")
+    run(env, "ledger", "place", "done-lane", "--name", "Done", "--request", "mix", "--item", "E|f")
+    run(env, "ledger", "set", "done-lane", "--state", "cleared")
+    run(env, "ledger", "request", "empty", "--name", "Empty work", "--words", "w")
+    cfg = config.load()
+    return ledger_map.Map(ReadOnly(Local(cfg["store"]["path"], cfg["store"]["prefix"])), ttl=0)
+
+
+def stat(page, label):
+    return re.search(r"<b>([^<]*)</b><span>%s</span>" % label, page).group(1)
+
+
+def test_cleared_lanes_are_hidden_by_default(cleared_map):
+    page = cleared_map.page()
+    assert "data-s='gone-lane'" not in page and "data-s='done-lane'" not in page, "a cleared lane rendered by default"
+    assert "Old work" not in page, "a request whose lanes are all cleared is hidden"
+    assert "data-s='live-lane'" in page and "Mixed work" in page and "Empty work" in page
+    assert (stat(page, "Requests"), stat(page, "Items Done")) == ("2", "0/1")
+    assert "show cleared (2)" in page
+    shown = cleared_map.page(show_cleared=True)
+    for s in ("gone-lane", "done-lane", "live-lane"):
+        assert "data-s='%s'" % s in shown
+    assert "Old work" in shown and "hide cleared (2)" in shown
+    assert (stat(shown, "Requests"), stat(shown, "Items Done")) == ("3", "0/3")
+
+
+def test_cleared_toggle_keeps_the_token(cleared_map):
+    srv = ledger_map.serve(cleared_map, "127.0.0.1", 0, token="s3cret")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    p = srv.server_address[1]
+
+    def follow(path):
+        s, _, b = req(p, "GET", path)
+        assert s == 200, path
+        b = b.decode()
+        return b, html.unescape(re.search(r"<a class=tog href='([^']*)'", b).group(1))
+
+    try:
+        page, href = follow("/?token=s3cret")
+        assert "data-s='gone-lane'" not in page and "token=s3cret" in href and "cleared=1" in href
+        shown, back = follow(href)
+        assert "data-s='gone-lane'" in shown, "the toggle reveals cleared lanes"
+        assert "token=s3cret" in back and "cleared" not in back
+        assert "data-s='gone-lane'" not in follow(back)[0]
+        frag = req(p, "GET", "/frag" + href[1:])[2].decode()
+        assert "data-s='gone-lane'" in frag, "the 10 s refresh keeps the cleared view"
+    finally:
+        srv.shutdown()
+
+
+def test_cleared_toggle_escapes_the_query(cleared_map):
+    page = cleared_map.page(token="'><script>x</script>")
+    assert "<script>x" not in page and "%27%3E%3Cscript%3E" in page
