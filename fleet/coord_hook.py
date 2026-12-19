@@ -19,7 +19,7 @@ from . import config
 
 INSTRUCTION = (
     "This session is a fleet coordinator. Keep `{cmd}` running under your Monitor tool for as long as any lane you "
-    "placed has open items: every line it prints is a lane event (MSG, BLOCKED, WAITING, DONE, CLEARED, NOPROGRESS, READFAIL) to route "
+    "placed has open items: every line it prints is a lane event (PROMPT, MSG, BLOCKED, WAITING, DONE, CLEARED, NOPROGRESS, READFAIL) to route "
     "at once. If it is not running, or the monitor expired or stopped, start it again now with the same command."
 )
 

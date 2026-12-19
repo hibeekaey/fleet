@@ -131,6 +131,12 @@ case "$HOOKCMD" in */fleet-coord-hook) pass "coordinator hook registered in Clau
 U "echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD" | grep -q . && fail "unmarked session told to watch" || pass "unmarked session gets nothing from the hook"
 U "echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD --mark; echo '{\"session_id\":\"clean-1\",\"hook_event_name\":\"UserPromptSubmit\"}' | $HOOKCMD" | grep -q 'fleet-coord-watch.*Monitor' && pass "coordinator session told to keep fleet-coord-watch under Monitor" || fail "coordinator session not told"
 
+GUARDCMD=$(U "python3 -c 'import json,os; s=json.load(open(os.path.expanduser(\"~/.claude/settings.json\"))); g=[g for g in s[\"hooks\"][\"PreToolUse\"] if \"fleet-lane-guard\" in g[\"hooks\"][0][\"command\"]][0]; print(g[\"matcher\"]); print(g[\"hooks\"][0][\"command\"])'")
+case "$GUARDCMD" in AskUserQuestion*/fleet-lane-guard*) pass "lane guard registered on PreToolUse in Claude Code settings" ;; *) fail "lane guard not registered ($GUARDCMD)" ;; esac
+GUARDCMD=$(printf '%s\n' "$GUARDCMD" | tail -1)
+U "echo '{\"cwd\":\"/home/fleet/lanes/x\",\"tool_name\":\"AskUserQuestion\"}' | $GUARDCMD" >/dev/null 2>&1; [ $? = 2 ] && pass "lane guard refuses a dialog in a lane" || fail "lane guard let a lane open a dialog"
+U "echo '{\"cwd\":\"/tmp\",\"tool_name\":\"AskUserQuestion\"}' | $GUARDCMD" >/dev/null 2>&1 && pass "lane guard passes a session outside the lanes" || fail "lane guard blocked a session outside the lanes"
+
 OUT=$(U "cd ~/fleet-pkg && make install CONFIG=\$HOME/no-such.toml" 2>&1); RC=$?
 [ $RC = 2 ] && echo "$OUT" | grep -qF "no config at /home/fleet/no-such.toml" && pass "make install names a missing config (exit 2)" || fail "make install with a missing config: exit $RC"
 

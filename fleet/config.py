@@ -17,6 +17,8 @@ DEFAULT_PROMPT = (
     "Before you mark an item done, check the work against its done-when, and run any verifier set up on this machine on it. "
     "Whenever you wait on the coordinator for anything, run `fleet-ledger ask {lane_slug} <what you need>` "
     "(add --item <title> when it blocks that item); a wait written only in a verdict reaches no one. "
+    "Ask only through `fleet-ledger ask`: this session runs unattended in tmux, so never open a dialog "
+    "(AskUserQuestion, plan mode) or wait at any prompt; nobody would answer it. "
     "New messages from the coordinator are typed into this session."
 )
 

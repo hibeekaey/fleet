@@ -14,6 +14,7 @@ Claude Code owns planning, delegation, and native scheduling. Fleet supplies the
 | Lane | A long-running Claude Code chat in tmux (`lane-<slug>`), working in `~/lanes/<slug>/`; it reads its items, does the work, and reports each item's status and verdict back to the ledger | The lane machine |
 | Lane map | `fleet-ledger-map`: a read-only web page of requests, lanes and items; each lane folds open to show its items. Cleared lanes, and a request whose lanes are all cleared, are hidden; "show cleared (n)" (`?cleared=1`, keeping `?token=`) shows them, and the counts follow what is on the page | Any machine, port 4310 |
 | Coordinator watch | `fleet-coord-watch`: prints one line per event (a lane message, a blocked item, an item whose verdict says it waits on the coordinator, a finished or cleared lane, a lane with no item progress for 45 minutes); run it under the coordinator session's Monitor tool so each line wakes the coordinator | A coordinator's machine |
+| Lane guard | `fleet-lane-guard`: a Claude Code PreToolUse hook the installer adds for the `lanes` role; in a session under `lanes.home` it refuses AskUserQuestion, EnterPlanMode and ExitPlanMode and tells the lane to ask with `fleet-ledger ask`, since nobody watches a lane's tmux pane | A lane machine |
 | Coordinator hook | `fleet-coord-hook`: a Claude Code hook the installer adds for the `coordinator` role; in a session marked as a coordinator it tells the session to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires | A coordinator's machine |
 
 ## Prerequisites
@@ -40,7 +41,7 @@ make install                      # checks fleet.toml and this machine, then ins
 
 `make install` stops with a message if `fleet.toml` is missing, and runs `make install-check` (which changes nothing) before it installs; pass `CONFIG=path` to use another file. `./install.sh --config fleet.toml` does the same install without `make`.
 
-The installer reads and checks the whole config, the prerequisites it can check without changing anything and your Claude Code settings file, and lists each problem by name (exit 2; `make install` stops there). Then, in order: it turns on linger if a lane or map machine needs it (the one prerequisite it can only prove by doing), creates the cloud resources if asked, installs `tmux` and the tools, proves the tools can read the store with your config, and only then copies the config to `~/.config/fleet/fleet.toml` (mode 600), adds the coordinator hook and writes and starts the user services for the machine's roles. A step that fails stops the install (exit 1). On a lane machine it then checks that Claude Code is signed in; if not, everything is installed but it exits 4 and says to run `claude` and `/login`. Running it again reports `0 change(s)`. `--skip-cloud` leaves cloud resources alone; `--cloud-only` creates the cloud resources and installs the config, but no tools or services, and does not prove the store readable (the next full install does).
+The installer reads and checks the whole config, the prerequisites it can check without changing anything and your Claude Code settings file, and lists each problem by name (exit 2; `make install` stops there). Then, in order: it turns on linger if a lane or map machine needs it (the one prerequisite it can only prove by doing), creates the cloud resources if asked, installs `tmux` and the tools, proves the tools can read the store with your config, and only then copies the config to `~/.config/fleet/fleet.toml` (mode 600), adds the coordinator hook and the lane guard and writes and starts the user services for the machine's roles. A step that fails stops the install (exit 1). On a lane machine it then checks that Claude Code is signed in; if not, everything is installed but it exits 4 and says to run `claude` and `/login`. Running it again reports `0 change(s)`. `--skip-cloud` leaves cloud resources alone; `--cloud-only` creates the cloud resources and installs the config, but no tools or services, and does not prove the store readable (the next full install does).
 
 The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer says to add it to `PATH`, add it to your shell profile and open a new shell before the next step.
 
@@ -124,6 +125,12 @@ On a machine with the `coordinator` role, the installer adds `fleet-coord-hook` 
 - run `fleet-coord-hook --mark --session <session id>` (or pipe a hook event into `fleet-coord-hook --mark` from your own hook, for example one that asks each session its role).
 
 From then on, at the session's start and with every prompt, the hook tells it to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires, so the coordinator hears about every blocked, finished, stalled or cleared lane without being asked. `fleet-coord-hook --unmark --session <id>` turns it off. Unmarked sessions get nothing from the hook.
+
+## Lanes never sit on a prompt
+
+A lane runs in tmux with nobody watching, so it asks only through `fleet-ledger ask`. On a machine with the `lanes` role the installer adds `fleet-lane-guard --home <lanes.home>` to Claude Code's user settings as a PreToolUse hook on AskUserQuestion, EnterPlanMode and ExitPlanMode: in a session under `lanes.home` it refuses the tool and tells the lane to use `fleet-ledger ask`; every other session passes. Removing the `lanes` role removes the hook on the next install.
+
+If a lane's pane still stops at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` sees it once the pane has been quiet for 20 seconds (`FLEET_PROMPT_QUIET_S`) with the prompt in its bottom lines, writes a `prompt` message to the ledger, once per distinct prompt, and types no status check into it. `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>`; answer with `fleet-ledger send <lane> "..."` or attach to the lane's tmux session.
 
 ## What a lane does
 

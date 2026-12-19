@@ -1,6 +1,8 @@
-"""Adds or removes the coordinator hook in Claude Code's user settings, leaving every other setting and hook as it is.
+"""Adds or removes a fleet hook in Claude Code's user settings, leaving every other setting and hook as it is.
 
-python -m fleet.claude_hook_setup --settings FILE --command CMD (--add | --remove)
+python -m fleet.claude_hook_setup --settings FILE --command CMD [--hook coord|guard] (--add | --remove)
+coord (the default): fleet-coord-hook on SessionStart and UserPromptSubmit, for the coordinator role.
+guard: fleet-lane-guard on PreToolUse for the tools that open a dialog, for the lanes role.
 Prints "changed" or "unchanged". A settings file that is not a JSON object is left alone (exit 2)."""
 
 import argparse
@@ -8,28 +10,38 @@ import json
 import os
 import sys
 
-EVENTS = ("SessionStart", "UserPromptSubmit")
-TAG = "fleet-coord-hook"
+HOOKS = {
+    "coord": {"events": ("SessionStart", "UserPromptSubmit"), "tag": "fleet-coord-hook", "matcher": None},
+    "guard": {
+        "events": ("PreToolUse",),
+        "tag": "fleet-lane-guard",
+        "matcher": "AskUserQuestion|EnterPlanMode|ExitPlanMode",
+    },
+}
 
 
-def ours(h):
-    return isinstance(h, dict) and TAG in str(h.get("command", ""))
+def ours(h, tag):
+    return isinstance(h, dict) and tag in str(h.get("command", ""))
 
 
-def apply(cfg, command, add):
+def apply(cfg, command, add, hook="coord"):
+    spec = HOOKS[hook]
     hooks = cfg.setdefault("hooks", {})
-    for ev in EVENTS:
+    for ev in spec["events"]:
         groups = hooks.get(ev, [])
         kept = []
         for grp in groups:
             if isinstance(grp, dict) and isinstance(grp.get("hooks"), list):
-                rest = [h for h in grp["hooks"] if not ours(h)]
+                rest = [h for h in grp["hooks"] if not ours(h, spec["tag"])]
                 if rest:
                     kept.append(dict(grp, hooks=rest))
             else:
                 kept.append(grp)
         if add:
-            kept.append({"hooks": [{"type": "command", "command": command, "timeout": 10}]})
+            grp = {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+            if spec["matcher"]:
+                grp = {"matcher": spec["matcher"], **grp}
+            kept.append(grp)
         if kept:
             hooks[ev] = kept
         else:
@@ -43,6 +55,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--settings", required=True)
     ap.add_argument("--command", required=True)
+    ap.add_argument("--hook", choices=sorted(HOOKS), default="coord")
     m = ap.add_mutually_exclusive_group(required=True)
     m.add_argument("--add", action="store_true")
     m.add_argument("--remove", action="store_true")
@@ -58,7 +71,7 @@ def main(argv=None):
     if not isinstance(before, dict):
         print("%s is not a JSON object; add the hook by hand" % g.settings, file=sys.stderr)
         sys.exit(2)
-    after = apply(json.loads(json.dumps(before)), g.command, g.add)
+    after = apply(json.loads(json.dumps(before)), g.command, g.add, g.hook)
     if after == before or (not before and not after):
         print("unchanged")
         return

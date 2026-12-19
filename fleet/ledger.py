@@ -125,7 +125,7 @@ def run(g, st):
             sys.exit("fleet-ledger: no request %s; add it with `fleet-ledger request` first" % g.request)
         items = []
         for t in g.item:
-            title, done_when = t.split("|")[0].strip(), (t.split("|") + [""])[1].strip()
+            title, _, done_when = (x.strip() for x in t.partition("|"))  # a done-when may hold | itself
             if not title:
                 sys.exit("fleet-ledger: an item needs a title before the |")
             if any(i["title"] == title for i in items):

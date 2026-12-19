@@ -340,7 +340,7 @@ if [ "$CLOUD_ONLY" != 1 ]; then
 fi
 CLAUDE_SETTINGS=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
 if [ "$CLOUD_ONLY" != 1 ] && [ -f "$CLAUDE_SETTINGS" ] && ! "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not isinstance(d, dict))' "$CLAUDE_SETTINGS" 2>/dev/null; then
-  bad "$CLAUDE_SETTINGS is not a JSON object; fix it so the coordinator hook can be added or removed"
+  bad "$CLAUDE_SETTINGS is not a JSON object; fix it so the coordinator hook and lane guard can be added or removed"
 fi
 if has_role map && [ "$C_BACKEND" = gcs ] && [ -z "$C_MAP_CREDS" ]; then say "note: the map reads with store.credentials, which can also write; set map.credentials to a read-only key"; fi
 NEED_LINGER=0
@@ -473,6 +473,18 @@ if has_role coordinator || [ -f "$CLAUDE_SETTINGS" ]; then
   case "$HOOK_OUT" in
     changed) if has_role coordinator; then did "coordinator hook added to $CLAUDE_SETTINGS"; else did "coordinator hook removed from $CLAUDE_SETTINGS (role not in install.roles)"; fi ;;
     *) has_role coordinator && ok "coordinator hook in $CLAUDE_SETTINGS" ;;
+  esac
+fi
+
+# ---- the lane guard in Claude Code (lanes role): a lane under lanes.home never opens a dialog nobody would answer ----
+if has_role lanes; then GUARD_ACT=--add; else GUARD_ACT=--remove; fi
+if has_role lanes || [ -f "$CLAUDE_SETTINGS" ]; then
+  GUARD_OUT=$(PYTHONPATH="$PKG_DIR" "$PY" -m fleet.claude_hook_setup --settings "$CLAUDE_SETTINGS" --hook guard \
+    --command "$BIN/fleet-lane-guard --home $(printf '%q' "$C_LANE_HOME")" $GUARD_ACT) \
+    || die "could not update $CLAUDE_SETTINGS for the lane guard"
+  case "$GUARD_OUT" in
+    changed) if has_role lanes; then did "lane guard added to $CLAUDE_SETTINGS"; else did "lane guard removed from $CLAUDE_SETTINGS (role not in install.roles)"; fi ;;
+    *) has_role lanes && ok "lane guard in $CLAUDE_SETTINGS" ;;
   esac
 fi
 
