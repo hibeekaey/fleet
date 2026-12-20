@@ -113,15 +113,15 @@ def prompt_text(pane):
     return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
 
-OPERATORS = set(";&|<>()")
+OPERATORS = set(";&|<>()\n")  # an unquoted newline ends a command as ; does
 
 
 def words(cmd):
     """The words of a shell command's first simple command, as (start, end) pairs, and where that command ends: at
-    the first unquoted ; & | < > ( ) or the end of cmd. Quotes and backslashes keep a word together."""
+    the first unquoted ; & | < > ( ), newline or redirection (2>log included), or the end of cmd. Quotes and backslashes keep a word together."""
     i, n, out = 0, len(cmd), []
     while i < n:
-        while i < n and cmd[i].isspace():
+        while i < n and cmd[i].isspace() and cmd[i] != "\n":
             i += 1
         if i >= n or cmd[i] in OPERATORS:
             break
@@ -141,7 +141,10 @@ def words(cmd):
                 break
             i += 1
         out.append((start, min(i, n)))
-    return out, min(i, n)
+    i = min(i, n)
+    if i < n and cmd[i] in "<>" and out and out[-1][1] == i and cmd[out[-1][0] : i].isdigit():
+        i = out.pop()[0]  # 2>log: the digits are the redirection's file descriptor, not a word
+    return out, i
 
 
 def word_value(raw):

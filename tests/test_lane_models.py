@@ -62,6 +62,10 @@ def test_an_option_inside_quotes_is_not_an_option():
     assert lane_watch.option_value(cmd, "--model") == "opus" and lane_watch.option_value(cmd, "--effort") == ""
     assert lane_watch.lane_command("a --x && b", "m") == "a --x --model m && b"
     assert lane_watch.lane_command("a>log", "m") == "a --model m>log"
+    assert lane_watch.lane_command("a 2>log", "m") == "a --model m 2>log"
+    assert lane_watch.lane_command("a --model 2>log", "m") == "a --model m 2>log"
+    assert lane_watch.lane_command("a\n echo --model old", "m") == "a --model m\n echo --model old"
+    assert lane_watch.lane_command("a 'x\ny' --model old", "m") == "a 'x\ny' --model m"
 
 
 def test_a_bare_option_is_given_the_value():
