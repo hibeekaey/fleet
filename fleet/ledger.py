@@ -8,9 +8,12 @@
                                               a title already in the lane with another done-when is refused.
                                               --model and --effort are the lane's own agent settings, --role names
                                               its row in the lane host's [lanes.models]; each is stored on the lane,
-                                              kept when left out, cleared with "", and used from the lane's next start
+                                              kept when left out, cleared with "", and used from the lane's next start.
+                                              New items wake an idle or cleared lane (state queued); a place with
+                                              none leaves it idle or cleared and says so
   send LANE TEXT                              message to a running lane (inbox)
-  set LANE [--state queued|running|idle|cleared] [--host ID]   change a lane's state, or move it to machine ID by hand
+  set LANE [--state queued|running|idle|cleared] [--host ID]   change a lane's state, or move it to machine ID by hand;
+                                              cleared ends the lane's session within a watcher poll
   show                                        requests, lanes, state
   lane LANE                                   print one lane record as JSON
   item LANE TITLE --status todo|doing|done|blocked [--verdict V]   update an item
@@ -192,15 +195,33 @@ def run(g, st):
                     c[k] = v
                 elif v is not None:
                     c.pop(k, None)
+            kept.clear()
             if c["state"] in ("idle", "cleared"):
-                c["state"] = "queued"
+                if new or any(i.get("notify") for i in c["items"]):  # items not yet sent to the lane are work too
+                    c["state"] = "queued"
+                else:  # settings alone (--role, --model, --effort) give a finished lane no work to start for
+                    kept.append(c["state"])
             c["last_active"] = now()
             return c
+
+        kept = []
 
         # The lane's owner is settled by compare-and-swap on the lane record, then the request is linked;
         # an interrupted place leaves an unlinked lane, and rerunning place completes it.
         lane = update(st, "lanes/%s.json" % g.lane, f, create=True)
         update(st, "requests/%s.json" % g.request, lambda r: dict(r, lanes=sorted(set(r.get("lanes", []) + [g.lane]))))
+        if kept:
+            print(
+                "fleet-ledger: lane %s stays %s: no new items. Its settings are stored and used from its next start%s."
+                % (
+                    g.lane,
+                    kept[0],
+                    "; `fleet-ledger set %s --state queued` or `fleet-ledger send %s TEXT` starts it again"
+                    % (g.lane, g.lane)
+                    if kept[0] == "cleared"
+                    else " (a live session keeps the settings it started with)",
+                )
+            )
         # Items still marked notify (new now, or from a place whose message failed) are sent, then unmarked;
         # a failure between the two sends them again on the next place (at least once).
         added = [i for i in lane["items"] if i.get("notify")]

@@ -15,6 +15,8 @@ option added at the end) to the lane's own model and effort (fleet-ledger place 
 values in this machine's [lanes.models] (place --role), each looked up on its own; a lane with neither gets
 lanes.command exactly as written. The values used are written on the lane as "launched", for the lane map.
 A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
+A cleared lane (fleet-ledger set --state cleared, by hand or a coordinator) whose session still runs here -> the
+session is killed within a poll, after any Enter it owes, as the idle path does; the lane stays cleared.
 A running lane with open items and nothing new for lanes.stall_minutes (no pane activity, delivery, move to running
 or watcher start in that time) gets lanes.stall_message typed in
 (once per period) and a stalled message in the ledger for the coordinators.
@@ -256,7 +258,7 @@ class Watcher:
         self.pending_path = os.path.join(self.home, ".pending-enter.json")
         pend = self._load(self.pending_path, {})
         self.pending = pend if isinstance(pend, dict) else {}
-        self.errors = 0
+        self.errors, self.took = 0, True
         self.tried = self._load(self.tried_path, {})
         self.prompts_path = os.path.join(self.home, ".prompts.json")
         pr = self._load(self.prompts_path, {})
@@ -379,7 +381,14 @@ class Watcher:
                 k: "" if config.value_error(k, v) else v  # "${MODEL}" and the like: unknown until the shell runs it
                 for k, v in ((k, option_value(base, "--" + k)) for k in config.MODEL_KEYS)
             }
-        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, **fields))
+        # a lane cleared while its session started stays cleared; the next pass ends the session
+        update(
+            self.st,
+            "lanes/%s.json" % slug,
+            lambda c: (
+                dict(c, **dict(fields, state=c.get("state"))) if c.get("state") == "cleared" else dict(c, **fields)
+            ),
+        )
 
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""
@@ -425,8 +434,10 @@ class Watcher:
 
     def enter(self, tgt):
         """Sends Enter, then checks that the session took the text: the input box is empty or the session is working.
-        An Enter that did not register (the text still sits in the box) is sent again. Returns tmux's result."""
+        An Enter that did not register (the text still sits in the box) is sent again. Returns tmux's result; self.took
+        is False when every try left the text in the box."""
         wait = float(os.environ.get("FLEET_ENTER_CHECK_S", "1"))
+        self.took = True
         for _ in range(ENTER_TRIES):
             r = self.tm("send-keys", "-t", tgt, "Enter")
             if r.returncode != 0:
@@ -436,6 +447,7 @@ class Watcher:
             if c.returncode != 0 or busy(c.stdout) or prompt_text(c.stdout) or not input_text(c.stdout):
                 return r
             print(now(), "Enter did not register in", tgt, "sending it again", file=sys.stderr, flush=True)
+        self.took = False
         return r
 
     def prompted(self, slug, n, act):
@@ -470,25 +482,88 @@ class Watcher:
             print(now(), "prompt", n, text[:120], flush=True)
         return True
 
+    def session_id(self, n):
+        return self.tm("display-message", "-p", "-t", "=" + n + ":", "#{session_id}#{session_created}").stdout.strip()
+
+    def settle_owed(self, slug, n, sid):
+        """Settles the Enter the lane owes, if any: sent when its message is recorded as typed into session sid (the
+        one there now), else the message is marked for typing again. True when an Enter was sent, False when none was
+        owed or sendable, None when the Enter failed (counted; the debt stays for the next pass)."""
+        if slug not in self.pending:
+            return False
+        owed = self.pending[slug] if isinstance(self.pending[slug], dict) else {}
+        key, sent = owed.get("key"), False
+        if key in self.seen and owed.get("session") == sid and sid:
+            time.sleep(0.5)
+            if self.enter("=" + n + ":").returncode != 0:
+                self.errors += 1
+                return None
+            sent = True
+        elif key in self.seen:
+            self.seen.discard(key)
+            atomic_json(self.seen_path, sorted(self.seen))
+        self.pending.pop(slug)
+        atomic_json(self.pending_path, self.pending)
+        return sent
+
+    def kill(self, n):
+        """Ends the lane's session. False (counted) when it could not be ended."""
+        if self.tm("kill-session", "-t", "=" + n).returncode != 0 and self.alive(n):
+            print(now(), "clear failed", n, file=sys.stderr, flush=True)
+            self.errors += 1
+            return False
+        return True
+
+    def forget_prompt(self, slug):
+        """After the ledger records the ended session: a restarted lane at the same prompt is new."""
+        if self.prompts.pop(slug, None) is not None:
+            atomic_json(self.prompts_path, self.prompts)
+
+    def still_cleared(self, name):
+        """The lane, read now, is cleared and held by this host or none."""
+        try:
+            lane = self.st.read(name)[0]
+        except NotFound:
+            return False
+        return lane.get("state") == "cleared" and lane.get("host") in (None, "", self.host)
+
+    def end(self, slug, n, name):
+        """A cleared lane's live session is ended the way an idle one is: any Enter it owes is sent first (so a typed
+        message is not left half delivered), then the session is killed; the lane stays cleared. The lane is read again
+        just before the kill, so one placed or sent to since this pass read it keeps its session (one queued in the
+        moment between that read and the kill is started again, resuming, on a later pass). A lane moved to another
+        host meanwhile is left alone. An owed Enter that did not register leaves its message to be typed again at the
+        lane's next start, rather than lost with the session."""
+        if not self.still_cleared(name):
+            return
+        owed = self.pending.get(slug)
+        key = owed.get("key") if isinstance(owed, dict) else None
+        self.took = True
+        sent = self.settle_owed(slug, n, self.session_id(n))
+        if sent is None:
+            return
+        rescued = sent and not self.took and key in self.seen
+        if rescued:
+            self.seen.discard(key)
+            atomic_json(self.seen_path, sorted(self.seen))
+        if not self.still_cleared(name) or not self.kill(n):
+            if rescued:  # the session stays, with the text in its box: typing it again would double it
+                self.seen.add(key)
+                atomic_json(self.seen_path, sorted(self.seen))
+            return
+        update(self.st, name, lambda c: dict(c, session="") if c.get("state") == "cleared" else c)
+        self.forget_prompt(slug)
+        print(now(), "ended", n, "(lane cleared)", flush=True)
+
     def deliver(self, slug):
         n, got = "lane-" + slug, False
         if time.time() - self.tmux_time(n, "#{session_created}") < SETTLE_S:
             return False
-        sid = self.tm("display-message", "-p", "-t", "=" + n + ":", "#{session_id}#{session_created}").stdout.strip()
-        if slug in self.pending:
-            owed = self.pending[slug] if isinstance(self.pending[slug], dict) else {}
-            key = owed.get("key")
-            if key in self.seen and owed.get("session") == sid and sid:
-                time.sleep(0.5)
-                if self.enter("=" + n + ":").returncode != 0:
-                    self.errors += 1
-                    return False
-                got = True  # the owed Enter completed a delivery: it counts as activity like any other
-            elif key in self.seen:
-                self.seen.discard(key)
-                atomic_json(self.seen_path, sorted(self.seen))
-            self.pending.pop(slug)
-            atomic_json(self.pending_path, self.pending)
+        sid = self.session_id(n)
+        owed = self.settle_owed(slug, n, sid)
+        if owed is None:
+            return False
+        got = owed  # an owed Enter completed a delivery: it counts as activity like any other
         for name in self.st.list("lanes/%s/inbox/" % slug):
             key = self.prefix + name
             if key in self.seen:
@@ -605,7 +680,11 @@ class Watcher:
                         self.st,
                         name,
                         lambda c, new=new, n=n, stamp=stamp: dict(
-                            c, state=new, session=n, last_active=max(stamp, c.get("last_active") or "")
+                            c,
+                            # a lane cleared since this pass read it stays cleared, and its session ends next pass
+                            state="cleared" if c.get("state") == "cleared" else new,
+                            session=n,
+                            last_active=max(stamp, c.get("last_active") or ""),
                         ),
                     )
                     print(now(), n, s, "->", new, flush=True)
@@ -615,16 +694,18 @@ class Watcher:
                 if s == "running" and openw and not waiting:
                     self.stall(slug, n, act)
                 if time.time() - last > self.idle_s:
-                    if self.tm("kill-session", "-t", "=" + n).returncode != 0 and self.alive(n):
-                        print(now(), "clear failed", n, file=sys.stderr, flush=True)
-                        self.errors += 1
+                    if not self.kill(n):
                         continue
                     update(self.st, name, lambda c: dict(c, state="cleared", session=""))
-                    if self.prompts.pop(slug, None) is not None:  # a restarted lane at the same prompt is new
-                        atomic_json(self.prompts_path, self.prompts)
+                    self.forget_prompt(slug)
                     print(now(), "cleared", n, flush=True)
+            elif live and s == "cleared":
+                self.end(slug, n, name)
+            elif s == "cleared" and lane.get("session"):  # ended, but the write that recorded it failed
+                update(self.st, name, lambda c: dict(c, session="") if c.get("state") == "cleared" else c)
+                self.forget_prompt(slug)
             elif s == "idle" and time.time() - epoch(lane.get("last_active")) > self.idle_s:
-                update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+                update(self.st, name, lambda c: dict(c, state="cleared", session="") if c.get("state") == "idle" else c)
 
 
 def single_instance(home):

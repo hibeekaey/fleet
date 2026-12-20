@@ -31,7 +31,7 @@ The intended deployment is one execution host running the lanes, with one or mor
 | 2 | Coordinator | Ledger | The coordinator writes messages, requests, lane items and inbox files under a write condition; its coordinator watch reads lane events back. |
 | 3 | Lane map | Ledger | The lane map reads the request and lane objects. |
 | 4 | Watcher | Ledger | The watcher reads lanes and inbox files, writes each lane's state and notes a stalled lane. |
-| 5 | Watcher | Lane session | The watcher starts and feeds the lane session, prompts it when stalled and ends it after three idle days. |
+| 5 | Watcher | Lane session | The watcher starts and feeds the lane session, prompts it when stalled and ends it after three idle days or when the lane is cleared. |
 | 6 | Lane session | Ledger | The lane reads its items and writes their status and verdicts. |
 | 7 | One lane | Source control | The lane pulls and pushes its work branch; no code passes through the store. |
 | 8 | Coordinator | Source control | The coordinator pulls lane branches for review; releases stay with the person. |
