@@ -7,7 +7,7 @@ any other bind unless map.token is set; then every request, whatever its method,
 or ?token=<token>; a visit with a right ?token= sets an HttpOnly, SameSite=Strict cookie holding it, so the plain
 address works afterwards. The map speaks plain HTTP: off loopback, put it behind a TLS proxy so the token is not sent in clear.
 
-Each lane row shows its machine, its model and effort (as its session was started, else as placed) and its role.
+Each lane row shows its machine, its model and effort (as its live session was started, else as placed) and its role.
 Cleared lanes are hidden by default, and so is a request whose lanes are all cleared; the "show cleared (n)" link
 (?cleared=1, keeping ?token=) brings them back, and the counts at the top always match the lanes on the page."""
 
@@ -158,10 +158,11 @@ class Map:
 
 
 def agent(ln):
-    """The lane's model and effort as the map shows them: what its session was started with, else what it was
-    placed with; its role beside them. '' when the lane names none."""
-    ran = ln.get("launched") if isinstance(ln.get("launched"), dict) else {}
-    model, effort = (ran.get(k) or ln.get(k) or "" for k in ("model", "effort"))
+    """The lane's model and effort as the map shows them: while its session is up (running or idle), what that
+    session was started with; otherwise what the lane is placed with. Its role beside them. '' when there is none."""
+    ran = ln.get("launched")
+    live = isinstance(ran, dict) and ln.get("state") in ("running", "idle")
+    model, effort = ((ran if live else ln).get(k) or "" for k in ("model", "effort"))
     bits = [str(model)] if model else []
     if effort:
         bits.append("%s effort" % effort)

@@ -41,25 +41,33 @@ def test_no_model_leaves_the_command_exactly_as_written(base):
 
 
 def test_values_replace_the_options_or_are_added():
-    assert lane_watch.lane_command(BASE, "sonnet", "high") == (
-        "claude --model sonnet --effort high --permission-mode bypassPermissions"
+    assert lane_watch.lane_command(BASE, "example-m", "high") == (
+        "claude --model example-m --effort high --permission-mode bypassPermissions"
     )
     assert lane_watch.lane_command("claude --model=opus --effort=low -p x", "m-2", "max") == (
         "claude --model m-2 --effort max -p x"
     )
-    assert lane_watch.lane_command("codex exec", "gpt-x", "high") == "codex exec --model gpt-x --effort high"
-    assert lane_watch.lane_command(BASE, "sonnet[1m]") == (
-        "claude --model 'sonnet[1m]' --effort medium --permission-mode bypassPermissions"
+    assert lane_watch.lane_command("codex exec", "example-x", "high") == "codex exec --model example-x --effort high"
+    assert lane_watch.lane_command(BASE, "example-m[1m]") == (
+        "claude --model 'example-m[1m]' --effort medium --permission-mode bypassPermissions"
     )
-    assert shlex.split(lane_watch.lane_command(BASE, "sonnet[1m]"))[2] == "sonnet[1m]"
+    assert shlex.split(lane_watch.lane_command(BASE, "example-m[1m]"))[2] == "example-m[1m]"
 
 
 def test_an_option_inside_quotes_is_not_an_option():
-    cmd = "claude --model opus -p 'say --model x' \"--effort y\"; echo $HOME"
+    cmd = "claude --model opus -p 'say --model x' \"--effort y\"; echo $HOME --model z"
     assert lane_watch.lane_command(cmd, "m", "e") == (
-        "claude --model m -p 'say --model x' \"--effort y\"; echo $HOME --effort e"
-    )
+        "claude --model m -p 'say --model x' \"--effort y\" --effort e; echo $HOME --model z"
+    ), "only the first command changes, and an added option goes before the ;"
     assert lane_watch.option_value(cmd, "--model") == "opus" and lane_watch.option_value(cmd, "--effort") == ""
+    assert lane_watch.lane_command("a --x && b", "m") == "a --x --model m && b"
+    assert lane_watch.lane_command("a>log", "m") == "a --model m>log"
+
+
+def test_a_bare_option_is_given_the_value():
+    assert lane_watch.lane_command("claude --model", "m") == "claude --model m"
+    assert lane_watch.lane_command("claude --model --effort low", "m", "high") == "claude --model m --effort high"
+    assert lane_watch.option_value("claude --model --effort low", "--model") == ""
 
 
 # ---- [lanes.models] ----
@@ -86,6 +94,8 @@ def test_lane_models_table_loads(env):
         ('[lanes.models]\nqa = { effort = "--max" }\n', "not starting with a dash"),
         ("[lanes.models]\nqa = { model = 5 }\n", "lanes.models.qa.model 5 must be one word"),
         ("[lanes.models]\nqa = {}\n", "lanes.models.qa sets neither model nor effort"),
+        ('[lanes.models]\nqa = { model = "m\\n" }\n', "lanes.models.qa.model 'm\\n' must be one word"),
+        ('[lanes.models]\n"qa\\n" = { model = "m" }\n', "role 'qa\\n' must be lowercase"),
     ],
 )
 def test_bad_lane_models_are_refused_by_name(env, toml, msg):
@@ -113,7 +123,9 @@ def test_place_stores_keeps_and_clears_the_settings(env):
     assert "model" not in got and got["effort"] == "high" and got["role"] == "qa"
 
 
-@pytest.mark.parametrize("opt,val", [("--model", "a b"), ("--effort", "-x"), ("--role", "QA"), ("--model", "m;rm")])
+@pytest.mark.parametrize(
+    "opt,val", [("--model", "a b"), ("--effort", "-x"), ("--role", "QA"), ("--model", "m;rm"), ("--model", "m\n")]
+)
 def test_place_refuses_a_bad_setting_and_writes_nothing(env, opt, val):
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     r = run(env, "ledger", "place", "a", "--name", "A", "--request", "r", opt, val)
@@ -189,5 +201,28 @@ def test_the_map_shows_each_lane_model(env, monkeypatch):
     write_models(env, '[lanes.models]\nqa = { effort = "low" }\n')
     watcher(env, monkeypatch)
     assert "own-1 · high effort · role qa · " in m.page()
-    assert ledger_map.agent({"launched": {"model": "<i>"}, "role": "a&b"}) == "&lt;i&gt; · role a&amp;b · "
-    assert ledger_map.agent({"launched": "junk"}) == "" and ledger_map.agent({}) == ""
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--model", "next-1", "--effort", "")
+    assert "own-1 · high effort · role qa · " in m.page(), "a live session shows what it was started with"
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    assert "next-1 · low effort" not in m.page(True) and "next-1 · role qa · " in m.page(True), "then what is placed"
+    live = {"state": "running", "role": "a&b"}
+    assert ledger_map.agent(dict(live, launched={"model": "<i>"})) == "&lt;i&gt; · role a&amp;b · "
+    assert ledger_map.agent(dict(live, launched={"model": ""}, model="placed")) == "role a&amp;b · "
+    assert ledger_map.agent({"launched": "junk", "state": "running"}) == "" and ledger_map.agent({}) == ""
+
+
+def test_no_regex_is_anchored_with_a_dollar():
+    """$ also matches before a final newline, so "x\\n" would pass a check written ^...$; use fullmatch or \\Z."""
+    import glob
+    import os
+    import re
+
+    from conftest import SRC
+
+    hits = [
+        "%s:%d" % (os.path.basename(f), n)
+        for f in glob.glob(os.path.join(SRC, "fleet", "*.py"))
+        for n, line in enumerate(open(f), 1)
+        if re.search(r"""re\.(compile|match|search|fullmatch)\(r?["'][^"']*\$["']""", line)
+    ]
+    assert not hits, hits

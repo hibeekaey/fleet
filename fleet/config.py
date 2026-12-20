@@ -155,21 +155,21 @@ def load():
 MISE_SHIMS = "~/.local/share/mise/shims"
 # A lane role: the same shape as a lane slug. A model or effort value: one plain word a lane command can take as an
 # argument (letters, digits and . _ : / @ + [ ] -), never starting with a dash, so it cannot become another option.
-ROLE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,99}$")
+ROLE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,99}")
 MODEL_KEYS = ("model", "effort")
 
 
 def role_error(role):
     """Why a lane role is refused, or '' when it is fine."""
-    if not isinstance(role, str) or not ROLE.match(role):
+    if not isinstance(role, str) or not ROLE.fullmatch(role):
         return "role %r must be lowercase letters, digits and dashes, starting with a letter or digit" % (role,)
     return ""
 
 
 def value_error(key, v):
     """Why a model or effort value is refused, or '' when it is fine."""
-    if not isinstance(v, str) or not VALUE.match(v):
+    if not isinstance(v, str) or not VALUE.fullmatch(v):
         return (
             "%s %r must be one word of letters, digits and . _ : / @ + [ ] -, not starting with a dash (at most 100)"
             % (key, v)

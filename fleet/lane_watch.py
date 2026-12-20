@@ -66,7 +66,7 @@ PROMPT = re.compile(
     r"(folder|files)|press enter to continue|\((y/n|yes/no)\)|\[(y/n)\]|type something",
     re.I,
 )
-RULE = re.compile(r"^[\s\u2500-\u257f-]*$")
+RULE = re.compile(r"[\s\u2500-\u257f-]*\Z")
 INPUT = re.compile(r"^\s*\u276f")
 BUSY = re.compile(
     r"esc to interrupt", re.I
@@ -117,12 +117,14 @@ OPERATORS = set(";&|<>()")
 
 
 def words(cmd):
-    """The (start, end) of each top-level word of a shell command: quotes and backslashes keep a word together;
-    unquoted blanks and ; & | < > ( ) end it."""
+    """The words of a shell command's first simple command, as (start, end) pairs, and where that command ends: at
+    the first unquoted ; & | < > ( ) or the end of cmd. Quotes and backslashes keep a word together."""
     i, n, out = 0, len(cmd), []
     while i < n:
-        while i < n and (cmd[i].isspace() or cmd[i] in OPERATORS):
+        while i < n and cmd[i].isspace():
             i += 1
+        if i >= n or cmd[i] in OPERATORS:
+            break
         start, q = i, None
         while i < n:
             c = cmd[i]
@@ -138,9 +140,8 @@ def words(cmd):
             elif c.isspace() or c in OPERATORS:
                 break
             i += 1
-        if i > start:
-            out.append((start, min(i, n)))
-    return out
+        out.append((start, min(i, n)))
+    return out, min(i, n)
 
 
 def word_value(raw):
@@ -151,24 +152,36 @@ def word_value(raw):
     return v[0] if len(v) == 1 else None
 
 
-def with_option(cmd, opt, value):
-    """cmd with every top-level `opt X` or `opt=X` set to value, or ` opt value` added at the end when it has none.
-    Every other byte of cmd stays as written."""
-    ws, edits, k = words(cmd), [], 0
+def option_spans(cmd, opt):
+    """Where opt sits in cmd's first simple command, as (start, end, value): `opt X` spans both words, `opt=X` one,
+    and a bare opt with no value after it (the last word, or another option next) only itself. Fleet cannot know
+    which options take a value, so a word shaped like opt is taken as opt even where it is another option's value."""
+    (ws, _), out, k = words(cmd), [], 0
     while k < len(ws):
         a, b = ws[k]
-        w = word_value(cmd[a:b])
-        if w == opt and k + 1 < len(ws):
-            edits.append((a, ws[k + 1][1]))
+        w = word_value(cmd[a:b]) or ""
+        nxt = word_value(cmd[slice(*ws[k + 1])]) if k + 1 < len(ws) else None
+        if w == opt and nxt is not None and not nxt.startswith("-"):
+            out.append((a, ws[k + 1][1], nxt))
             k += 2
             continue
-        if w is not None and w.startswith(opt + "="):
-            edits.append((a, b))
+        if w == opt:
+            out.append((a, b, ""))
+        elif w.startswith(opt + "="):
+            out.append((a, b, w[len(opt) + 1 :]))
         k += 1
-    new = "%s %s" % (opt, shlex.quote(value))
-    if not edits:
-        return cmd.rstrip() + " " + new
-    for a, b in reversed(edits):
+    return out
+
+
+def with_option(cmd, opt, value):
+    """cmd with every `opt X`, `opt=X` or bare opt in its first simple command set to value, or ` opt value` added at
+    the end of that command (before any ; & | or redirection) when it has none. Every other byte stays as written."""
+    spans, new = option_spans(cmd, opt), "%s %s" % (opt, shlex.quote(value))
+    if not spans:
+        end = words(cmd)[1]
+        head = cmd[:end].rstrip()
+        return head + " " + new + cmd[len(head) :]
+    for a, b, _ in reversed(spans):
         cmd = cmd[:a] + new + cmd[b:]
     return cmd
 
@@ -183,15 +196,9 @@ def lane_command(base, model="", effort=""):
 
 
 def option_value(cmd, opt):
-    """The value of the last top-level `opt X` or `opt=X` in cmd, or ''."""
-    ws, found = words(cmd), ""
-    for k, (a, b) in enumerate(ws):
-        w = word_value(cmd[a:b]) or ""
-        if w == opt and k + 1 < len(ws):
-            found = word_value(cmd[slice(*ws[k + 1])]) or ""
-        elif w.startswith(opt + "="):
-            found = w[len(opt) + 1 :]
-    return found
+    """The value of the last opt in cmd's first simple command, or ''."""
+    spans = option_spans(cmd, opt)
+    return spans[-1][2] if spans else ""
 
 
 def epoch(t):

@@ -28,11 +28,11 @@ import time
 from . import config
 from .store import Conflict, NotFound, now, open_store, update
 
-SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 
 
 def slug(s):
-    if not SLUG.match(s):
+    if not SLUG.fullmatch(s):
         raise argparse.ArgumentTypeError("%r is not a slug (lowercase letters, digits, dashes)" % s)
     return s
 
@@ -246,7 +246,7 @@ def run(g, st):
     elif g.c == "set":
         if not g.state and g.host is None:
             sys.exit("fleet-ledger: set needs --state, --host or both")
-        if g.host is not None and g.host and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$", g.host):
+        if g.host is not None and g.host and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", g.host):
             sys.exit("fleet-ledger: --host %r is not a machine id (letters, digits, dot, dash, underscore)" % g.host)
 
         def f(c):
