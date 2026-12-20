@@ -159,10 +159,10 @@ class Map:
 
 def agent(ln):
     """The lane's model and effort as the map shows them: while its session is up (running or idle), what that
-    session was started with; otherwise what the lane is placed with. Its role beside them. '' when there is none."""
-    ran = ln.get("launched")
-    live = isinstance(ran, dict) and ln.get("state") in ("running", "idle")
-    model, effort = ((ran if live else ln).get(k) or "" for k in ("model", "effort"))
+    session was started with (nothing when that is not known); otherwise what the lane is placed with. Its role beside them. '' when there is none."""
+    ran = ln.get("launched") if isinstance(ln.get("launched"), dict) else {}  # none: started before it was kept
+    src = ran if ln.get("state") in ("running", "idle") else ln
+    model, effort = (src.get(k) or "" for k in ("model", "effort"))
     bits = [str(model)] if model else []
     if effort:
         bits.append("%s effort" % effort)

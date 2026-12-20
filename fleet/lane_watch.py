@@ -141,7 +141,7 @@ def words(cmd):
             elif c.isspace() or c in OPERATORS:
                 break
             i += 1
-        if cmd[start:i] == "--":
+        if word_value(cmd[start:i]) == "--":  # "--" and '--' too: the shell drops the quotes
             i = start
             break
         out.append((start, min(i, n)))

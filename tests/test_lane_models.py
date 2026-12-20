@@ -67,6 +67,7 @@ def test_an_option_inside_quotes_is_not_an_option():
     assert lane_watch.lane_command("a\n echo --model old", "m") == "a --model m\n echo --model old"
     assert lane_watch.lane_command("a 'x\ny' --model old", "m") == "a 'x\ny' --model m"
     assert lane_watch.lane_command("a --x -- --model p", "m") == "a --x --model m -- --model p"
+    assert lane_watch.lane_command('a "--" --model p', "m") == 'a --model m "--" --model p'
 
 
 def test_a_bare_option_is_given_the_value():
@@ -221,6 +222,7 @@ def test_the_map_shows_each_lane_model(env, monkeypatch):
     assert ledger_map.agent(dict(live, launched={"model": "<i>"})) == "&lt;i&gt; · role a&amp;b · "
     assert ledger_map.agent(dict(live, launched={"model": ""}, model="placed")) == "role a&amp;b · "
     assert ledger_map.agent({"launched": "junk", "state": "running"}) == "" and ledger_map.agent({}) == ""
+    assert ledger_map.agent({"state": "running", "model": "placed"}) == "", "a session started before launched was kept"
 
 
 def test_no_regex_is_anchored_with_a_dollar():
