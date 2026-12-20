@@ -519,6 +519,14 @@ class Watcher:
         if self.prompts.pop(slug, None) is not None:
             atomic_json(self.prompts_path, self.prompts)
 
+    def still_cleared(self, name):
+        """The lane, read now, is cleared and held by this host or none."""
+        try:
+            lane = self.st.read(name)[0]
+        except NotFound:
+            return False
+        return lane.get("state") == "cleared" and lane.get("host") in (None, "", self.host)
+
     def end(self, slug, n, name):
         """A cleared lane's live session is ended the way an idle one is: any Enter it owes is sent first (so a typed
         message is not left half delivered), then the session is killed; the lane stays cleared. The lane is read again
@@ -526,22 +534,22 @@ class Watcher:
         moment between that read and the kill is started again, resuming, on a later pass). A lane moved to another
         host meanwhile is left alone. An owed Enter that did not register leaves its message to be typed again at the
         lane's next start, rather than lost with the session."""
+        if not self.still_cleared(name):
+            return
         owed = self.pending.get(slug)
         key = owed.get("key") if isinstance(owed, dict) else None
         self.took = True
         sent = self.settle_owed(slug, n, self.session_id(n))
         if sent is None:
             return
-        if sent and not self.took and key in self.seen:
+        rescued = sent and not self.took and key in self.seen
+        if rescued:
             self.seen.discard(key)
             atomic_json(self.seen_path, sorted(self.seen))
-        try:
-            lane = self.st.read(name)[0]
-        except NotFound:
-            return
-        if lane.get("state") != "cleared" or lane.get("host") not in (None, "", self.host):
-            return
-        if not self.kill(n):
+        if not self.still_cleared(name) or not self.kill(n):
+            if rescued:  # the session stays, with the text in its box: typing it again would double it
+                self.seen.add(key)
+                atomic_json(self.seen_path, sorted(self.seen))
             return
         update(self.st, name, lambda c: dict(c, session="") if c.get("state") == "cleared" else c)
         self.forget_prompt(slug)
@@ -695,8 +703,9 @@ class Watcher:
                 self.end(slug, n, name)
             elif s == "cleared" and lane.get("session"):  # ended, but the write that recorded it failed
                 update(self.st, name, lambda c: dict(c, session="") if c.get("state") == "cleared" else c)
+                self.forget_prompt(slug)
             elif s == "idle" and time.time() - epoch(lane.get("last_active")) > self.idle_s:
-                update(self.st, name, lambda c: dict(c, state="cleared", session=""))
+                update(self.st, name, lambda c: dict(c, state="cleared", session="") if c.get("state") == "idle" else c)
 
 
 def single_instance(home):

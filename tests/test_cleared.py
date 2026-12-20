@@ -243,4 +243,37 @@ def test_settings_only_place_message_fits_the_state(env):
     placed(env)
     run(env, "ledger", "set", "a", "--state", "idle")
     r = run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--model", "m2")
-    assert "--state queued" not in r.stdout and "runs on" in r.stdout
+    assert "--state queued" not in r.stdout and "keeps the settings it started with" in r.stdout
+
+
+def test_requeued_lane_keeps_its_unsent_text_marked_delivered(env):
+    """An Enter that did not register, then a send before the kill: the session stays and the text is not typed twice."""
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    w = watcher()
+    w.seen.add("k")
+    w.pending["a"] = {"key": "k", "session": "$1 7"}
+    calls = []
+    rule = "\u2500" * 30
+    tm = scripted(calls, "%s\n\u276f Message from the coordinator: hi\n%s\n" % (rule, rule))
+
+    def requeue_on_capture(*a, **k):
+        if a[0] == "capture-pane" and lane(env, "a")["state"] == "cleared":
+            run(env, "ledger", "send", "a", "more")
+        return tm(*a, **k)
+
+    w.tm = requeue_on_capture
+    w.end("a", "lane-a", "lanes/a.json")
+    assert not any(c[0] == "kill-session" for c in calls) and "k" in w.seen
+
+
+def test_lane_moved_away_gets_no_owed_enter(env):
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "cleared", "--host", "elsewhere")
+    w = watcher()
+    w.seen.add("k")
+    w.pending["a"] = {"key": "k", "session": "$1 7"}
+    calls = []
+    w.tm = scripted(calls)
+    w.end("a", "lane-a", "lanes/a.json")
+    assert not any(c[0] in ("send-keys", "kill-session") for c in calls)

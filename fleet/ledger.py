@@ -219,7 +219,7 @@ def run(g, st):
                     "; `fleet-ledger set %s --state queued` or `fleet-ledger send %s TEXT` starts it again"
                     % (g.lane, g.lane)
                     if kept[0] == "cleared"
-                    else " (its session runs on with the settings it started with)",
+                    else " (a live session keeps the settings it started with)",
                 )
             )
         # Items still marked notify (new now, or from a place whose message failed) are sent, then unmarked;
