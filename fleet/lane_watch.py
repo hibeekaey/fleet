@@ -10,6 +10,10 @@ text is typed, and cleared after the Enter. After a failed Enter or a kill, the 
 there now; if that session was replaced, the message is typed again into the new one; if it was never
 recorded as typed, the mark is dropped and the message delivered normally. A lone Enter is never sent for
 text that is not in the current session.
+The lane's agent settings: lanes.command with its --model and --effort set (the option's value replaced, or the
+option added at the end) to the lane's own model and effort (fleet-ledger place --model/--effort), else its role's
+values in this machine's [lanes.models] (place --role), each looked up on its own; a lane with neither gets
+lanes.command exactly as written. The values used are written on the lane as "launched", for the lane map.
 A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
 A running lane with open items and nothing new for lanes.stall_minutes (no pane activity, delivery, move to running
 or watcher start in that time) gets lanes.stall_message typed in
@@ -62,7 +66,7 @@ PROMPT = re.compile(
     r"(folder|files)|press enter to continue|\((y/n|yes/no)\)|\[(y/n)\]|type something",
     re.I,
 )
-RULE = re.compile(r"^[\s\u2500-\u257f-]*$")
+RULE = re.compile(r"[\s\u2500-\u257f-]*\Z")
 INPUT = re.compile(r"^\s*\u276f")
 BUSY = re.compile(
     r"esc to interrupt", re.I
@@ -109,6 +113,101 @@ def prompt_text(pane):
     return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
 
+OPERATORS = set(";&|<>()\n")  # an unquoted newline ends a command as ; does
+
+
+def words(cmd):
+    """The option words of a shell command's first simple command, as (start, end) pairs, and where they end: at the
+    first unquoted ; & | < > ( ), newline or redirection (2>log included), at a `--` word (after it come positional
+    arguments only), or at the end of cmd. Quotes and backslashes keep a word together."""
+    i, n, out = 0, len(cmd), []
+    while i < n:
+        while i < n and cmd[i].isspace() and cmd[i] != "\n":
+            i += 1
+        if i >= n or cmd[i] in OPERATORS:
+            break
+        start, q = i, None
+        while i < n:
+            c = cmd[i]
+            if q:
+                if c == q:
+                    q = None
+                elif c == "\\" and q == '"':
+                    i += 1
+            elif c in "'\"":
+                q = c
+            elif c == "\\":
+                i += 1
+            elif c.isspace() or c in OPERATORS:
+                break
+            i += 1
+        if word_value(cmd[start:i]) == "--":  # "--" and '--' too: the shell drops the quotes
+            i = start
+            break
+        out.append((start, min(i, n)))
+    i = min(i, n)
+    if i < n and cmd[i] in "<>" and out and out[-1][1] == i and cmd[out[-1][0] : i].isdigit():
+        i = out.pop()[0]  # 2>log: the digits are the redirection's file descriptor, not a word
+    return out, i
+
+
+def word_value(raw):
+    try:
+        v = shlex.split(raw)
+    except ValueError:
+        return None
+    return v[0] if len(v) == 1 else None
+
+
+def option_spans(cmd, opt):
+    """Where opt sits in cmd's first simple command, as (start, end, value): `opt X` spans both words, `opt=X` one,
+    and a bare opt with no value after it (the last word, or another option next) only itself. Fleet cannot know
+    which options take a value, so a word shaped like opt is taken as opt even where it is another option's value."""
+    (ws, _), out, k = words(cmd), [], 0
+    while k < len(ws):
+        a, b = ws[k]
+        w = word_value(cmd[a:b]) or ""
+        nxt = word_value(cmd[slice(*ws[k + 1])]) if k + 1 < len(ws) else None
+        if w == opt and nxt is not None and not nxt.startswith("-"):
+            out.append((a, ws[k + 1][1], nxt))
+            k += 2
+            continue
+        if w == opt:
+            out.append((a, b, ""))
+        elif w.startswith(opt + "="):
+            out.append((a, b, w[len(opt) + 1 :]))
+        k += 1
+    return out
+
+
+def with_option(cmd, opt, value):
+    """cmd with every `opt X`, `opt=X` or bare opt in its first simple command set to value, or ` opt value` added at
+    the end of that command (before any ; & | or redirection) when it has none. Every other byte stays as written."""
+    spans, new = option_spans(cmd, opt), "%s %s" % (opt, shlex.quote(value))
+    if not spans:
+        end = words(cmd)[1]
+        head = cmd[:end].rstrip()
+        return head + " " + new + cmd[len(head) :]
+    for a, b, _ in reversed(spans):
+        cmd = cmd[:a] + new + cmd[b:]
+    return cmd
+
+
+def lane_command(base, model="", effort=""):
+    """The command a lane runs: base with --model and --effort set to the values given; base itself when none is."""
+    if model:
+        base = with_option(base, "--model", model)
+    if effort:
+        base = with_option(base, "--effort", effort)
+    return base
+
+
+def option_value(cmd, opt):
+    """The value of the last opt in cmd's first simple command, or ''."""
+    spans = option_spans(cmd, opt)
+    return spans[-1][2] if spans else ""
+
+
 def epoch(t):
     try:
         return calendar.timegm(time.strptime(t, "%Y%m%dT%H%M%SZ"))
@@ -149,6 +248,7 @@ class Watcher:
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
         self.prefix = cfg["store"]["prefix"]
+        self.models = L["models"]
         os.makedirs(self.home, exist_ok=True)
         self.seen_path = os.path.join(self.home, ".seen.json")
         self.tried_path = os.path.join(self.home, ".starts.json")
@@ -188,6 +288,35 @@ class Watcher:
             request_words=req.get("words", ""),
         )
 
+    def settings(self, lane):
+        """The model and effort for this lane: its own, else its role's in [lanes.models], each on its own; '' for
+        none. A value that is not a plain word (the ledger is shared) or a role this machine has no row for is
+        skipped with a note, never run."""
+        slug, role = lane["slug"], lane.get("role") or ""
+        row = {}
+        if role:
+            if config.role_error(role) or role not in self.models:
+                print(
+                    now(),
+                    "lane",
+                    slug,
+                    "role",
+                    repr(role),
+                    "has no row in lanes.models here",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                row = self.models[role]
+        out = []
+        for k in config.MODEL_KEYS:
+            v = lane.get(k) or ""
+            if v and config.value_error(k, v):
+                print(now(), "lane", slug, "ignoring", config.value_error(k, v), file=sys.stderr, flush=True)
+                v = ""
+            out.append(v or row.get(k, ""))
+        return out
+
     def trust(self, wd):
         cj = os.path.join(os.path.expanduser("~"), ".claude.json")
         try:
@@ -222,9 +351,9 @@ class Watcher:
             self.trust(wd)
         marker = os.path.join(wd, ".started")
         resume = os.path.exists(marker)
-        cmd = (
-            self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
-        )
+        model, effort = self.settings(lane)
+        base = lane_command(self.cmd, model, effort)
+        cmd = base + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
         r = self.tm("new-session", "-d", "-s", n, "-e", "PATH=" + self.path, "-c", wd, cmd)
         if r.returncode != 0:
             if self.alive(n):
@@ -244,7 +373,13 @@ class Watcher:
                 f.write(now())
             print(now(), "started", n, flush=True)
         self.woke[slug] = time.time()
-        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, state="running", session=n, last_active=now()))
+        fields = dict(state="running", session=n, last_active=now())
+        if r.returncode == 0:  # what this session runs, for the lane map; an adopted session's settings are unknown
+            fields["launched"] = {
+                k: "" if config.value_error(k, v) else v  # "${MODEL}" and the like: unknown until the shell runs it
+                for k, v in ((k, option_value(base, "--" + k)) for k in config.MODEL_KEYS)
+            }
+        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, **fields))
 
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""

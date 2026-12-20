@@ -31,7 +31,7 @@ def marks():
 
 
 def sid_ok(sid):
-    return bool(sid) and re.match(r"^[A-Za-z0-9_.-]{1,128}$", sid) is not None
+    return bool(sid) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", sid) is not None
 
 
 def is_coordinator(sid):

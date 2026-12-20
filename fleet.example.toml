@@ -22,6 +22,14 @@ path = []                  # folders put first on a lane's PATH (a lane shell ne
                            # empty uses ~/.local/share/mise/shims when that folder exists
 tools = []                 # commands every lane needs, e.g. ["gh", "gcloud"]; the install fails if a lane could not find one
 
+[lanes.models]
+# Per-role agent settings on this machine. A lane placed with --role ROLE runs lanes.command with --model and
+# --effort set from its row (each one replaced in lanes.command's first command, or added to it when it has none); a lane's own
+# place --model/--effort win over its role's; a lane with neither runs lanes.command exactly as written.
+# Roles are lowercase slugs. Empty (the default) changes no lane.
+# review = { model = "example-large-model", effort = "high" }
+# docs = { model = "example-small-model" }
+
 [map]
 bind = "127.0.0.1"         # any other address needs token below
 port = 4310
