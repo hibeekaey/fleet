@@ -117,8 +117,9 @@ OPERATORS = set(";&|<>()\n")  # an unquoted newline ends a command as ; does
 
 
 def words(cmd):
-    """The words of a shell command's first simple command, as (start, end) pairs, and where that command ends: at
-    the first unquoted ; & | < > ( ), newline or redirection (2>log included), or the end of cmd. Quotes and backslashes keep a word together."""
+    """The option words of a shell command's first simple command, as (start, end) pairs, and where they end: at the
+    first unquoted ; & | < > ( ), newline or redirection (2>log included), at a `--` word (after it come positional
+    arguments only), or at the end of cmd. Quotes and backslashes keep a word together."""
     i, n, out = 0, len(cmd), []
     while i < n:
         while i < n and cmd[i].isspace() and cmd[i] != "\n":
@@ -140,6 +141,9 @@ def words(cmd):
             elif c.isspace() or c in OPERATORS:
                 break
             i += 1
+        if cmd[start:i] == "--":
+            i = start
+            break
         out.append((start, min(i, n)))
     i = min(i, n)
     if i < n and cmd[i] in "<>" and out and out[-1][1] == i and cmd[out[-1][0] : i].isdigit():
@@ -371,7 +375,10 @@ class Watcher:
         self.woke[slug] = time.time()
         fields = dict(state="running", session=n, last_active=now())
         if r.returncode == 0:  # what this session runs, for the lane map; an adopted session's settings are unknown
-            fields["launched"] = {k: option_value(base, "--" + k) for k in config.MODEL_KEYS}
+            fields["launched"] = {
+                k: "" if config.value_error(k, v) else v  # "${MODEL}" and the like: unknown until the shell runs it
+                for k, v in ((k, option_value(base, "--" + k)) for k in config.MODEL_KEYS)
+            }
         update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, **fields))
 
     def mark_started(self, slug):

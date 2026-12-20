@@ -66,6 +66,7 @@ def test_an_option_inside_quotes_is_not_an_option():
     assert lane_watch.lane_command("a --model 2>log", "m") == "a --model m 2>log"
     assert lane_watch.lane_command("a\n echo --model old", "m") == "a --model m\n echo --model old"
     assert lane_watch.lane_command("a 'x\ny' --model old", "m") == "a 'x\ny' --model m"
+    assert lane_watch.lane_command("a --x -- --model p", "m") == "a --x --model m -- --model p"
 
 
 def test_a_bare_option_is_given_the_value():
@@ -172,6 +173,13 @@ def test_the_lane_value_wins_then_the_role_then_the_command(env, monkeypatch):
     place(env, "--model", "own-1", "--role", "qa")
     assert started_cmd(watcher(env, monkeypatch)) == BASE.replace("opus", "own-1").replace("medium", "low")
     assert lane(env, "a")["launched"] == {"model": "own-1", "effort": "low"}
+
+
+def test_a_model_the_shell_fills_in_is_not_recorded(env, monkeypatch):
+    place(env, "--effort", "high")
+    base = 'claude --model "${MODEL:-opus}" --effort low'
+    assert started_cmd(watcher(env, monkeypatch, base)) == base.replace("low", "high")
+    assert lane(env, "a")["launched"] == {"model": "", "effort": "high"}
 
 
 def test_a_role_with_only_an_effort_keeps_the_command_model(env, monkeypatch):
