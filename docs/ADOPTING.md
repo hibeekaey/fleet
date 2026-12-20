@@ -75,11 +75,12 @@ The tools land in `uv`'s tool folder (usually `~/.local/bin`). If the installer 
 | `lanes.stall_message` | built in | That status check; placeholder `{minutes}` |
 | `lanes.path` | `[]`, which means `~/.local/share/mise/shims` when that folder exists | Folders put first on each lane's PATH, in the watcher unit and in every lane session. A lane shell does not read your profile, so tools that mise, nvm or asdf add to your PATH are missing unless their folder is listed here |
 | `lanes.tools` | `[]` | Commands every lane needs, such as `["gh", "gcloud", "pulumi"]`; the install (and `--check`) fails, naming the tool, when a lane could not find one on its PATH |
+| `lanes.models` | `{}` | Per-role agent settings: a table of role to `model` and/or `effort`, such as `[lanes.models]` then `review = { model = "example-large-model", effort = "high" }`. Roles are lowercase slugs; values are one plain word not starting with a dash. See [Per-lane model and effort](#per-lane-model-and-effort) |
 | `map.bind`, `map.port` | `127.0.0.1`, `4310` | Where the lane map listens; any address other than loopback needs `map.token` |
 | `map.credentials` | `store.credentials` | A read-only key for the map |
 | `map.token` | `""` | Required off loopback (serve it behind TLS); send `Authorization: Bearer <token>` or open the map once with `?token=<token>`, which leaves a cookie so the plain address works in that browser |
 
-Most tool keys can also be set by an environment variable for one run (`FLEET_BUCKET`, `FLEET_LEDGER_PREFIX`, `FLEET_CREDENTIALS`, `FLEET_LANE_CMD`, `FLEET_IDLE_DAYS`, `FLEET_STALL_MIN`, `FLEET_MAP_PORT`, `FLEET_MAP_TOKEN`, and so on); `lanes.prompt`, `lanes.stall_message`, `lanes.path`, `lanes.tools` and the `[install]` keys are set only in the file. A value of the wrong type stops every tool with a message naming the key.
+Most tool keys can also be set by an environment variable for one run (`FLEET_BUCKET`, `FLEET_LEDGER_PREFIX`, `FLEET_CREDENTIALS`, `FLEET_LANE_CMD`, `FLEET_IDLE_DAYS`, `FLEET_STALL_MIN`, `FLEET_MAP_PORT`, `FLEET_MAP_TOKEN`, and so on); `lanes.prompt`, `lanes.stall_message`, `lanes.path`, `lanes.tools`, `lanes.models` and the `[install]` keys are set only in the file. A value of the wrong type stops every tool with a message naming the key.
 
 ## Your first request
 
@@ -144,6 +145,26 @@ Text left unsent in an idle Claude Code session's input box counts as such a pro
 
 The lane folder starts empty: the package does not fetch code for a lane. Say in the request's words or the lane's items where the code is (for example, a repository and branch to clone), or set it in `lanes.prompt`. The bucket holds only the ledger; keep source code, credentials and sensitive context in their authorized locations.
 
+## Per-lane model and effort
+
+By default every lane runs `lanes.command` as written. To give a lane its own agent settings, place it with any of:
+
+```sh
+fleet-ledger place api-review --name "API: review" --request api --role review   # the role's row on the lane machine
+fleet-ledger place api-fix --name "API: fix" --request api --model example-model --effort high   # the lane's own
+fleet-ledger place api-fix --name "API: fix" --request api --model ""            # clear the lane's own model
+```
+
+Each is stored on the lane record, kept by a later `place` that leaves it out, and cleared with `""`. When the watcher starts the lane's session it resolves the model and the effort separately: the lane's own value, else the value in the row for the lane's role in that machine's `[lanes.models]`, else whatever `lanes.command` has. It then sets the option in the command: `--model X` or `--model=X` gets the new value, and an option the command lacks is added at the end; every other part of the command is left as written. A lane with no value from either place runs `lanes.command` byte for byte. The values that session started with are written on the lane as `launched`, and the lane map shows them with the lane's role (before the first start it shows the placed values).
+
+```toml
+[lanes.models]
+review = { model = "example-large-model", effort = "high" }
+docs = { effort = "low" }    # keeps the command's model
+```
+
+`[lanes.models]` is per machine: the row used is the one on the machine that runs the lane, so keep the rows the same on every lane machine. A role that machine has no row for leaves the command unchanged and is noted in the watcher log. A running session keeps the model it started with; a new value takes effect the next time the lane's session starts (after it is cleared and placed again, or its session is ended). Fleet passes the options through without knowing which models exist, so a lane command whose agent does not take `--model` and `--effort` should not be given these settings. A config with a mistake in `[lanes.models]` stops every tool with a message naming it, and a tool installed before this feature refuses the table as an unknown key, so upgrade the package on a machine before adding the table to its `fleet.toml`.
+
 ## Coordinating an ongoing engineering team
 
 Fleet works without an external engineering instruction library. If the coordinator should proactively maintain an engineering ecosystem instead of waiting for one-off requests, it can adopt [Agentic Engineering](https://github.com/hibeekaey/agentic-engineering).
@@ -154,7 +175,7 @@ For example, tell the coordinator:
 
 The coordinator selects the roles and cadence. It provides each lane the relevant private context, a concrete assignment, and a verifiable definition of done. Claude Code's native scheduling is responsible for when recurring assignments become due; the Fleet watcher only processes work placed in the ledger.
 
-A lane uses the verifier available on its machine when appropriate. The default lane command sets the primary agent's model and effort, not the verifier's; specify any required verifier and its settings in the assignment or `lanes.prompt`. Review the actual evidence before accepting the work.
+A lane uses the verifier available on its machine when appropriate. The lane command, `--model`/`--effort` on `place` and `[lanes.models]` set the primary agent's model and effort, not the verifier's; specify any required verifier and its settings in the assignment or `lanes.prompt`. Review the actual evidence before accepting the work.
 
 If you also need to synchronize approved memory, skills, instructions, or MCP configuration across local agents, consider [Agent Sync](https://github.com/hibeekaey/agent-sync). It is optional and operates separately from Fleet's ledger. Configure the tools and context on the lane host itself; neither project automatically copies credentials or transfers the other project's state between machines.
 

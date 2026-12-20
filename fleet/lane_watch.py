@@ -10,6 +10,10 @@ text is typed, and cleared after the Enter. After a failed Enter or a kill, the 
 there now; if that session was replaced, the message is typed again into the new one; if it was never
 recorded as typed, the mark is dropped and the message delivered normally. A lone Enter is never sent for
 text that is not in the current session.
+The lane's agent settings: lanes.command with its --model and --effort set (the option's value replaced, or the
+option added at the end) to the lane's own model and effort (fleet-ledger place --model/--effort), else its role's
+values in this machine's [lanes.models] (place --role), each looked up on its own; a lane with neither gets
+lanes.command exactly as written. The values used are written on the lane as "launched", for the lane map.
 A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
 A running lane with open items and nothing new for lanes.stall_minutes (no pane activity, delivery, move to running
 or watcher start in that time) gets lanes.stall_message typed in
@@ -109,6 +113,87 @@ def prompt_text(pane):
     return " ".join(" ".join(x.split()) for x in lines if not RULE.match(x))[:600]
 
 
+OPERATORS = set(";&|<>()")
+
+
+def words(cmd):
+    """The (start, end) of each top-level word of a shell command: quotes and backslashes keep a word together;
+    unquoted blanks and ; & | < > ( ) end it."""
+    i, n, out = 0, len(cmd), []
+    while i < n:
+        while i < n and (cmd[i].isspace() or cmd[i] in OPERATORS):
+            i += 1
+        start, q = i, None
+        while i < n:
+            c = cmd[i]
+            if q:
+                if c == q:
+                    q = None
+                elif c == "\\" and q == '"':
+                    i += 1
+            elif c in "'\"":
+                q = c
+            elif c == "\\":
+                i += 1
+            elif c.isspace() or c in OPERATORS:
+                break
+            i += 1
+        if i > start:
+            out.append((start, min(i, n)))
+    return out
+
+
+def word_value(raw):
+    try:
+        v = shlex.split(raw)
+    except ValueError:
+        return None
+    return v[0] if len(v) == 1 else None
+
+
+def with_option(cmd, opt, value):
+    """cmd with every top-level `opt X` or `opt=X` set to value, or ` opt value` added at the end when it has none.
+    Every other byte of cmd stays as written."""
+    ws, edits, k = words(cmd), [], 0
+    while k < len(ws):
+        a, b = ws[k]
+        w = word_value(cmd[a:b])
+        if w == opt and k + 1 < len(ws):
+            edits.append((a, ws[k + 1][1]))
+            k += 2
+            continue
+        if w is not None and w.startswith(opt + "="):
+            edits.append((a, b))
+        k += 1
+    new = "%s %s" % (opt, shlex.quote(value))
+    if not edits:
+        return cmd.rstrip() + " " + new
+    for a, b in reversed(edits):
+        cmd = cmd[:a] + new + cmd[b:]
+    return cmd
+
+
+def lane_command(base, model="", effort=""):
+    """The command a lane runs: base with --model and --effort set to the values given; base itself when none is."""
+    if model:
+        base = with_option(base, "--model", model)
+    if effort:
+        base = with_option(base, "--effort", effort)
+    return base
+
+
+def option_value(cmd, opt):
+    """The value of the last top-level `opt X` or `opt=X` in cmd, or ''."""
+    ws, found = words(cmd), ""
+    for k, (a, b) in enumerate(ws):
+        w = word_value(cmd[a:b]) or ""
+        if w == opt and k + 1 < len(ws):
+            found = word_value(cmd[slice(*ws[k + 1])]) or ""
+        elif w.startswith(opt + "="):
+            found = w[len(opt) + 1 :]
+    return found
+
+
 def epoch(t):
     try:
         return calendar.timegm(time.strptime(t, "%Y%m%dT%H%M%SZ"))
@@ -149,6 +234,7 @@ class Watcher:
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
         self.prefix = cfg["store"]["prefix"]
+        self.models = L["models"]
         os.makedirs(self.home, exist_ok=True)
         self.seen_path = os.path.join(self.home, ".seen.json")
         self.tried_path = os.path.join(self.home, ".starts.json")
@@ -188,6 +274,35 @@ class Watcher:
             request_words=req.get("words", ""),
         )
 
+    def settings(self, lane):
+        """The model and effort for this lane: its own, else its role's in [lanes.models], each on its own; '' for
+        none. A value that is not a plain word (the ledger is shared) or a role this machine has no row for is
+        skipped with a note, never run."""
+        slug, role = lane["slug"], lane.get("role") or ""
+        row = {}
+        if role:
+            if config.role_error(role) or role not in self.models:
+                print(
+                    now(),
+                    "lane",
+                    slug,
+                    "role",
+                    repr(role),
+                    "has no row in lanes.models here",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                row = self.models[role]
+        out = []
+        for k in config.MODEL_KEYS:
+            v = lane.get(k) or ""
+            if v and config.value_error(k, v):
+                print(now(), "lane", slug, "ignoring", config.value_error(k, v), file=sys.stderr, flush=True)
+                v = ""
+            out.append(v or row.get(k, ""))
+        return out
+
     def trust(self, wd):
         cj = os.path.join(os.path.expanduser("~"), ".claude.json")
         try:
@@ -222,9 +337,9 @@ class Watcher:
             self.trust(wd)
         marker = os.path.join(wd, ".started")
         resume = os.path.exists(marker)
-        cmd = (
-            self.cmd + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
-        )
+        model, effort = self.settings(lane)
+        base = lane_command(self.cmd, model, effort)
+        cmd = base + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
         r = self.tm("new-session", "-d", "-s", n, "-e", "PATH=" + self.path, "-c", wd, cmd)
         if r.returncode != 0:
             if self.alive(n):
@@ -244,7 +359,10 @@ class Watcher:
                 f.write(now())
             print(now(), "started", n, flush=True)
         self.woke[slug] = time.time()
-        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, state="running", session=n, last_active=now()))
+        fields = dict(state="running", session=n, last_active=now())
+        if r.returncode == 0:  # what this session runs, for the lane map; an adopted session's settings are unknown
+            fields["launched"] = {k: option_value(base, "--" + k) for k in config.MODEL_KEYS}
+        update(self.st, "lanes/%s.json" % slug, lambda c: dict(c, **fields))
 
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""

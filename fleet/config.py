@@ -5,6 +5,7 @@ FLEET_STORE_BACKEND, FLEET_STORE_PATH, FLEET_LANE_HOME, FLEET_LANE_CMD, FLEET_ID
 FLEET_TMUX_SOCKET, FLEET_MAP_BIND, FLEET_MAP_PORT, FLEET_MAP_CREDENTIALS, FLEET_MAP_TOKEN."""
 
 import os
+import re
 import sys
 import tomllib
 
@@ -41,6 +42,7 @@ DEFAULTS = {
         "stall_message": DEFAULT_STALL,
         "path": [],
         "tools": [],
+        "models": {},  # [lanes.models]: role -> {model, effort}; checked by lane_models below
     },
     "map": {"bind": "127.0.0.1", "port": 4310, "credentials": "", "token": ""},
 }
@@ -115,6 +117,7 @@ def load():
                             int: "whole number",
                             float: "number",
                             list: "list of quoted strings",
+                            dict: "table",
                         }.get(type(d), type(d).__name__),
                         v,
                     )
@@ -145,10 +148,54 @@ def load():
             raise ConfigError("lanes.path entries must be absolute folders without ':', not %r" % d)
     if not L["path"] and os.path.isdir(os.path.expanduser(MISE_SHIMS)):
         L["path"] = [os.path.expanduser(MISE_SHIMS)]  # tools from mise reach lanes, whose shells never activate it
+    L["models"] = lane_models(L["models"], p)
     return cfg
 
 
 MISE_SHIMS = "~/.local/share/mise/shims"
+# A lane role: the same shape as a lane slug. A model or effort value: one plain word a lane command can take as an
+# argument (letters, digits and . _ : / @ + [ ] -), never starting with a dash, so it cannot become another option.
+ROLE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,99}$")
+MODEL_KEYS = ("model", "effort")
+
+
+def role_error(role):
+    """Why a lane role is refused, or '' when it is fine."""
+    if not isinstance(role, str) or not ROLE.match(role):
+        return "role %r must be lowercase letters, digits and dashes, starting with a letter or digit" % (role,)
+    return ""
+
+
+def value_error(key, v):
+    """Why a model or effort value is refused, or '' when it is fine."""
+    if not isinstance(v, str) or not VALUE.match(v):
+        return (
+            "%s %r must be one word of letters, digits and . _ : / @ + [ ] -, not starting with a dash (at most 100)"
+            % (key, v)
+        )
+    return ""
+
+
+def lane_models(models, p):
+    """Checks [lanes.models]: each key a role, each value a table of model and/or effort, each a plain word."""
+    out = {}
+    for role, v in models.items():
+        e = role_error(role)
+        if e:
+            raise ConfigError("%s: lanes.models %s" % (p, e))
+        if not isinstance(v, dict):
+            raise ConfigError("%s: lanes.models.%s must be a table with model and/or effort, not %r" % (p, role, v))
+        for k, x in v.items():
+            if k not in MODEL_KEYS:
+                raise ConfigError("%s: unknown key lanes.models.%s.%s (model, effort)" % (p, role, k))
+            e = value_error(k, x)
+            if e:
+                raise ConfigError("%s: lanes.models.%s.%s" % (p, role, e))
+        if not v:
+            raise ConfigError("%s: lanes.models.%s sets neither model nor effort" % (p, role))
+        out[role] = dict(v)
+    return out
 
 
 def lane_path(cfg, base=None):

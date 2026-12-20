@@ -1,10 +1,14 @@
 """fleet-ledger: the file ledger (requests, lanes, items, messages).
   say TEXT [--reading R]                      log a coordinator message
   request SLUG --name N --words W             add a request
-  place LANE --name N --request SLUG [--item "title|done when"]...   place or extend a lane; a lane that
+  place LANE --name N --request SLUG [--item "title|done when"]... [--model M] [--effort E] [--role R]
+                                              place or extend a lane; a lane that
                                               already has items is sent the new ones as a message (with the
                                               request's name and words when they come from another request);
-                                              a title already in the lane with another done-when is refused
+                                              a title already in the lane with another done-when is refused.
+                                              --model and --effort are the lane's own agent settings, --role names
+                                              its row in the lane host's [lanes.models]; each is stored on the lane,
+                                              kept when left out, cleared with "", and used from the lane's next start
   send LANE TEXT                              message to a running lane (inbox)
   set LANE [--state queued|running|idle|cleared] [--host ID]   change a lane's state, or move it to machine ID by hand
   show                                        requests, lanes, state
@@ -33,6 +37,21 @@ def slug(s):
     return s
 
 
+def role(s):
+    if s and config.role_error(s):
+        raise argparse.ArgumentTypeError(config.role_error(s))
+    return s
+
+
+def model_value(key):
+    def check(s):
+        if s and config.value_error(key, s):
+            raise argparse.ArgumentTypeError(config.value_error(key, s))
+        return s
+
+    return check
+
+
 def parser():
     a = argparse.ArgumentParser(
         prog="fleet-ledger", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -50,6 +69,9 @@ def parser():
     x.add_argument("--name", required=True)
     x.add_argument("--request", required=True, type=slug)
     x.add_argument("--item", action="append", default=[])
+    x.add_argument("--model", type=model_value("model"))
+    x.add_argument("--effort", type=model_value("effort"))
+    x.add_argument("--role", type=role)
     x = sp.add_parser("send")
     x.add_argument("lane", type=slug)
     x.add_argument("text")
@@ -164,6 +186,12 @@ def run(g, st):
                 if c["items"] or g.request != c.get("request"):
                     i["notify"] = True  # cleared once the lane has been sent the item
             c["items"] += new
+            for k in config.MODEL_KEYS + ("role",):
+                v = getattr(g, k, None)  # None: not given, so the lane keeps what it has
+                if v:
+                    c[k] = v
+                elif v is not None:
+                    c.pop(k, None)
             if c["state"] in ("idle", "cleared"):
                 c["state"] = "queued"
             c["last_active"] = now()
