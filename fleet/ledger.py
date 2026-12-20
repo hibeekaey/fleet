@@ -197,7 +197,7 @@ def run(g, st):
                     c.pop(k, None)
             kept.clear()
             if c["state"] in ("idle", "cleared"):
-                if new:
+                if new or any(i.get("notify") for i in c["items"]):  # items not yet sent to the lane are work too
                     c["state"] = "queued"
                 else:  # settings alone (--role, --model, --effort) give a finished lane no work to start for
                     kept.append(c["state"])
@@ -212,9 +212,15 @@ def run(g, st):
         update(st, "requests/%s.json" % g.request, lambda r: dict(r, lanes=sorted(set(r.get("lanes", []) + [g.lane]))))
         if kept:
             print(
-                "fleet-ledger: lane %s stays %s: no new items. Its settings are stored and used from its next start; "
-                "`fleet-ledger set %s --state queued` or `fleet-ledger send %s TEXT` starts it again."
-                % (g.lane, kept[0], g.lane, g.lane)
+                "fleet-ledger: lane %s stays %s: no new items. Its settings are stored and used from its next start%s."
+                % (
+                    g.lane,
+                    kept[0],
+                    "; `fleet-ledger set %s --state queued` or `fleet-ledger send %s TEXT` starts it again"
+                    % (g.lane, g.lane)
+                    if kept[0] == "cleared"
+                    else " (its session runs on with the settings it started with)",
+                )
             )
         # Items still marked notify (new now, or from a place whose message failed) are sent, then unmarked;
         # a failure between the two sends them again on the next place (at least once).

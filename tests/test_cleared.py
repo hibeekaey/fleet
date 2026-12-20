@@ -139,3 +139,108 @@ def test_place_on_a_live_lane_says_nothing(env):
     placed(env)
     r = run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--model", "m1")
     assert r.stdout == "" and lane(env, "a")["state"] == "queued"
+
+
+def test_settings_only_place_still_wakes_a_lane_owed_its_items(env):
+    """Items from a place whose message was never written are work: the lane is queued so the message reaches it."""
+    from fleet import config
+    from fleet.store import open_store, update
+
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    st = open_store(config.load())
+    update(st, "lanes/a.json", lambda c: dict(c, items=c["items"] + [dict(c["items"][0], title="z", notify=True)]))
+    r = run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--model", "m1")
+    assert r.returncode == 0 and "stays" not in r.stdout and lane(env, "a")["state"] == "queued"
+    assert not any(i.get("notify") for i in lane(env, "a")["items"])
+
+
+def test_watcher_state_write_does_not_undo_a_clear(env):
+    """A clear written while the pass works on the lane survives the pass's own state write."""
+    placed(env)
+    assert run(env, "lane_watch", "--once").returncode == 0
+    run(env, "ledger", "item", "a", "x", "--status", "done")
+    w = watcher()
+    real = w.deliver
+
+    def deliver(slug):
+        run(env, "ledger", "set", "a", "--state", "cleared")  # lands mid-pass, after the snapshot
+        return real(slug)
+
+    w.deliver = deliver
+    w.tmux_time = lambda n, fmt: 1  # quiet for ages: the pass would turn the running lane idle
+    w.stage()
+    assert lane(env, "a")["state"] == "cleared"
+
+
+def scripted(calls, box=""):
+    def tm(*a, **k):
+        calls.append(a)
+        if a[0] == "display-message":
+            return SimpleNamespace(returncode=0, stdout="$1 7", stderr="")
+        if a[0] == "capture-pane":
+            return SimpleNamespace(returncode=0, stdout=box, stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    return tm
+
+
+def test_owed_enter_that_did_not_register_is_typed_again_at_the_next_start(env):
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    w = watcher()
+    w.seen.add("k")
+    w.pending["a"] = {"key": "k", "session": "$1 7"}
+    calls = []
+    rule = "\u2500" * 30
+    w.tm = scripted(calls, "%s\n\u276f Message from the coordinator: hi\n%s\n" % (rule, rule))
+    w.stage()
+    assert any(c[0] == "kill-session" for c in calls)
+    assert "k" not in w.seen and "k" not in watcher().seen, "the unsent message is delivered again, not lost"
+
+
+def test_lane_moved_to_another_host_mid_pass_keeps_its_session(env):
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    w = watcher()
+    calls = []
+    w.tm = scripted(calls)
+    run(env, "ledger", "set", "a", "--host", "elsewhere")
+    w.end("a", "lane-a", "lanes/a.json")
+    assert not any(c[0] == "kill-session" for c in calls)
+
+
+def test_clear_during_start_survives_the_start_write(env):
+    placed(env)
+    w = watcher()
+    real = w.tm
+
+    def tm(*a, **k):
+        r = real(*a, **k)
+        if a[0] == "new-session":
+            run(env, "ledger", "set", "a", "--state", "cleared")
+        return r
+
+    w.tm = tm
+    w.stage()
+    assert lane(env, "a")["state"] == "cleared" and lane(env, "a")["session"] == "lane-a"
+    w.tm = real
+    w.stage()
+    assert "lane-a" not in sessions(env) and lane(env, "a")["session"] == ""
+
+
+def test_stale_session_name_of_an_ended_cleared_lane_is_emptied(env):
+    from fleet import config
+    from fleet.store import open_store, update
+
+    placed(env)
+    update(open_store(config.load()), "lanes/a.json", lambda c: dict(c, state="cleared", session="lane-a"))
+    assert run(env, "lane_watch", "--once").returncode == 0
+    assert lane(env, "a")["session"] == "" and "lane-a" not in sessions(env)
+
+
+def test_settings_only_place_message_fits_the_state(env):
+    placed(env)
+    run(env, "ledger", "set", "a", "--state", "idle")
+    r = run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--model", "m2")
+    assert "--state queued" not in r.stdout and "runs on" in r.stdout
