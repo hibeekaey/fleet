@@ -20,7 +20,8 @@ DEFAULT_PROMPT = (
     "(add --item <title> when it blocks that item); a wait written only in a verdict reaches no one. "
     "Ask only through `fleet-ledger ask`: this session runs unattended in tmux, so never open a dialog "
     "(AskUserQuestion, plan mode) or wait at any prompt; nobody would answer it. "
-    "New messages from the coordinator are typed into this session."
+    "New messages from the coordinator are typed into this session. "
+    "Start any docker container with --label fleet.lane={lane_slug} and remove it when you are done with it."
 )
 
 DEFAULT_STALL = (
@@ -43,6 +44,13 @@ DEFAULTS = {
         "path": [],
         "tools": [],
         "models": {},  # [lanes.models]: role -> {model, effort}; checked by lane_models below
+        # memory: each lane runs in its own systemd scope lane-<slug>.scope under fleet.slice (lane_watch.scoped)
+        "memory_high": "5G",  # one lane is throttled above this
+        "memory_max": "6G",  # and its largest process is killed above this
+        "memory_high_total": "70%",  # every lane together (fleet.slice, written by install.sh): throttled above this
+        "memory_max_total": "75%",  # and killed above this; the rest of the host keeps the remainder
+        "pressure_avg60": 10.0,  # memory pressure (PSI some avg60, percent) held this high for a minute is reported
+        "container_hours": 4.0,  # running docker containers this old that no live lane owns are reported
     },
     "map": {"bind": "127.0.0.1", "port": 4310, "credentials": "", "token": ""},
 }
@@ -149,6 +157,12 @@ def load():
     if not L["path"] and os.path.isdir(os.path.expanduser(MISE_SHIMS)):
         L["path"] = [os.path.expanduser(MISE_SHIMS)]  # tools from mise reach lanes, whose shells never activate it
     L["models"] = lane_models(L["models"], p)
+    for k in MEMORY_KEYS:
+        if not MEMORY.fullmatch(L[k]):
+            raise ConfigError(
+                '%s: lanes.%s must be empty or a systemd memory size such as "6G", "6144M" or "40%%", not %r'
+                % (p, k, L[k])
+            )
     return cfg
 
 
@@ -158,6 +172,10 @@ MISE_SHIMS = "~/.local/share/mise/shims"
 ROLE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]{0,99}")
 MODEL_KEYS = ("model", "effort")
+# A memory limit as systemd takes it: bytes with an optional K M G T suffix, a percentage of the host's memory, or
+# infinity; empty sets none. It reaches a shell command and a unit file, so nothing else passes.
+MEMORY = re.compile(r"|\d{1,6}(\.\d{1,3})?[KMGT]?|\d{1,2}(\.\d{1,2})?%|100%|infinity")
+MEMORY_KEYS = ("memory_high", "memory_max", "memory_high_total", "memory_max_total")
 
 
 def role_error(role):

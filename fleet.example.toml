@@ -21,6 +21,15 @@ stall_minutes = 30         # a running lane with open items and no activity this
 path = []                  # folders put first on a lane's PATH (a lane shell never activates mise, nvm or asdf);
                            # empty uses ~/.local/share/mise/shims when that folder exists
 tools = []                 # commands every lane needs, e.g. ["gh", "gcloud"]; the install fails if a lane could not find one
+# Memory. Each lane runs in its own systemd scope (lane-<slug>.scope in fleet.slice) with everything it starts: tests,
+# builds, subagents, the verifier. Sizes as systemd takes them ("6G", "6144M", "40%" of the host); "" sets no limit.
+# The defaults fit a 16 GB host with about 8 lanes: one lane may use 6 GB, all lanes together 75% of the host.
+memory_high = "5G"         # one lane is throttled above this
+memory_max = "6G"          # and its largest process is killed above this (the lane goes on)
+memory_high_total = "70%"  # every lane together is throttled above this
+memory_max_total = "75%"   # and killed above this; with systemd-oomd running, the lane under most pressure is ended first
+pressure_avg60 = 10        # host memory pressure (PSI "some avg60", percent) held this high a minute is reported; 0 off
+container_hours = 4        # running docker containers this old that no live lane owns are reported; 0 off
 
 [lanes.models]
 # Per-role agent settings on this machine. A lane placed with --role ROLE runs lanes.command with --model and

@@ -231,6 +231,7 @@ for e in errs: print("ERR " + shlex.quote(e))
 out = dict(BACKEND=s["backend"], BUCKET=s["bucket"], PREFIX=s["prefix"], CREDS=s["credentials"], STORE_PATH=s["path"],
            LANE_HOME=L["home"], LANE_CMD0=((lambda c: (shlex.split(c) or [""])[0])(str(L["command"])) if not errs else ""), MAP_PORT=str(m["port"]), MAP_CREDS=m["credentials"],
            LANE_PATH=":".join(lane_dirs), LANE_TOOLS=" ".join(lane_tools),
+           MEM_HIGH=str(L["memory_high"]), MEM_MAX=str(L["memory_max"]), MEM_HIGH_TOTAL=str(L["memory_high_total"]), MEM_MAX_TOTAL=str(L["memory_max_total"]),
            ROLES=" ".join(roles), CLOUD="1" if cloud else "0", PROJECT=str(inst["project"]),
            LOCATION=str(inst["location"]), SA=inst["service_account"], MAP_SA=inst["map_service_account"], RETAIN=str(inst["retention_days"]))
 for k, v in out.items(): print("C_%s=%s" % (k, shlex.quote(str(v))))
@@ -333,6 +334,16 @@ if [ "$CLOUD_ONLY" != 1 ]; then
     for t in $C_LANE_TOOLS; do
       (PATH=$LANE_ENV_PATH; command -v "$t" >/dev/null 2>&1) || bad "lanes.tools has $t, which a lane cannot find on its PATH ($LANE_ENV_PATH); add the folder that holds it to lanes.path"
     done
+  fi
+  # each lane runs in its own systemd scope under fleet.slice; a limit the kernel would not enforce protects nothing
+  if has_role lanes && [ -n "$C_MEM_HIGH$C_MEM_MAX" ]; then
+    NOMEM='or set lanes.memory_high and lanes.memory_max to "" to run lanes without limits'
+    command -v systemd-run >/dev/null 2>&1 || bad "lanes.memory_high and lanes.memory_max need systemd-run, $NOMEM"
+    GOT=$(systemd-run --user --scope --quiet --collect --slice=fleet.slice -p OOMPolicy=continue -p "MemoryHigh=${C_MEM_HIGH:-infinity}" -p "MemoryMax=${C_MEM_MAX:-infinity}" \
+      -- sh -c 'cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.max"' 2>&1) || bad "systemd-run cannot start a lane scope with its memory limits ($GOT), $NOMEM"
+    if [ -n "$C_MEM_MAX" ] && ! [ "$GOT" -gt 0 ] 2>/dev/null; then
+      bad "a lane scope's memory.max reads '$GOT', so lanes.memory_max would not hold: the memory controller is not delegated to $(id -un)'s systemd (Delegate= on user@.service), $NOMEM"
+    fi
   fi
   if ! command -v uv >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/uv" ] || { has_role lanes && [ "$C_LANE_CMD0" = claude ] && ! command -v claude >/dev/null 2>&1; }; then
     command -v curl >/dev/null 2>&1 || bad "curl is needed to install uv and Claude Code"
@@ -531,6 +542,16 @@ if [ -n "$WANT_UNITS" ]; then
     else ok "$u running"; fi
   done
   [ "$CFG_CHANGED" = 1 ] && printf '%s\n' "$CFG_SUM" > "$STATE/config.sha256"
+fi
+# the slice that holds every lane's scope, with the limits on all lanes together (applied live on reload)
+if has_role lanes; then
+  tmp=$(mktemp)
+  sed -e "s#@MEMORY_HIGH@#$C_MEM_HIGH_TOTAL#g" -e "s#@MEMORY_MAX@#$C_MEM_MAX_TOTAL#g" "$PKG_DIR/systemd/fleet.slice.in" > "$tmp"
+  if cmp -s "$tmp" "$UNIT_DIR/fleet.slice"; then rm -f "$tmp"; ok "fleet.slice (all lanes: high ${C_MEM_HIGH_TOTAL:-none}, max ${C_MEM_MAX_TOTAL:-none})"
+  else install -m 644 "$tmp" "$UNIT_DIR/fleet.slice"; rm -f "$tmp"; systemctl --user daemon-reload; did "fleet.slice written (all lanes: high ${C_MEM_HIGH_TOTAL:-none}, max ${C_MEM_MAX_TOTAL:-none})"; fi
+  systemctl is-active -q systemd-oomd 2>/dev/null || say "note: systemd-oomd is not running, so nothing ends a lane under sustained memory pressure before the hard limits; install it (sudo apt-get install systemd-oomd)"
+elif [ -f "$UNIT_DIR/fleet.slice" ] && grep -q '^# fleet-install' "$UNIT_DIR/fleet.slice"; then
+  rm -f "$UNIT_DIR/fleet.slice"; systemctl --user daemon-reload; did "fleet.slice removed (role not in install.roles)"
 fi
 # a unit from a role this machine no longer has is stopped and removed
 for u in fleet-lane-watch fleet-ledger-map; do

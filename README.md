@@ -75,6 +75,8 @@ The lane command is configurable, with Opus at medium effort and `bypassPermissi
 
 Lanes run unattended, so a lane never waits at a prompt: it asks only through `fleet-ledger ask`, which reaches the coordinator's watch within a minute. On a lane machine the installer adds `fleet-lane-guard` to Claude Code, which refuses AskUserQuestion and entering plan mode in any session under `lanes.home` and points it at `fleet-ledger ask`. Should a lane's pane still stop at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` writes a `prompt` message to the ledger, once per distinct prompt, and `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>` so the coordinator answers it.
 
+One lane cannot starve the lane host: each lane runs with everything it starts in its own systemd scope with a memory limit, all lanes together sit in one slice with a limit of their own, and systemd-oomd ends the lane under the most memory pressure instead of letting the host thrash. The watcher reports sustained host memory pressure, naming the heaviest lanes, and docker containers no live lane owns; see [docs/ADOPTING.md](docs/ADOPTING.md#one-lane-cannot-starve-the-host).
+
 Ledger writes use conditional updates. Inbox delivery is at least once, so an interrupted delivery can repeat a message. Reconcile existing work before repeating side effects. If an execution host needs replacing, ownership can be reassigned explicitly. Use trusted hosts with appropriate credentials and scope; Fleet does not enforce a separate agent permission policy.
 
 For setup and recovery procedures, see [docs/ADOPTING.md](docs/ADOPTING.md).

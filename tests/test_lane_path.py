@@ -59,6 +59,7 @@ def test_a_lane_session_gets_lanes_path_first(env, tmp_path):
 def test_restarting_the_watcher_never_ends_lane_sessions():
     unit = open(os.path.join(SRC, "systemd", "fleet-lane-watch.service.in")).read()
     assert "\nKillMode=process\n" in unit, "lanes run in a tmux server under this unit; only the watcher may be stopped"
+    assert "\nManagedOOMPreference=avoid\n" in unit, "systemd-oomd ends one lane, not the tmux server under every lane"
 
 
 def test_install_check_fails_when_a_lane_tool_is_missing(tmp_path):

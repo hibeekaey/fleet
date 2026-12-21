@@ -4,7 +4,8 @@ Run it under the coordinator session's monitor, so each printed line wakes the c
 Reads the ledger every --poll seconds and prints one line per new event:
   PROMPT <lane> | prompt text           a lane's pane waits on an interactive prompt nobody will answer (answer it:
                                         fleet-ledger send <lane> "...", or attach to its tmux session)
-  MSG <lane> <kind> | words             a lane wrote messages/*-lane.json (question, blocked, stalled)
+  MSG <lane> <kind> | words             a lane wrote messages/*-lane.json (question, blocked, stalled); the lane
+                                        host's watcher writes memory and containers with its host id as the lane
   BLOCKED <lane> | item | verdict       an item turned blocked or says NEED FROM COORDINATOR (again if the verdict changes)
   WAITING <lane> | item | verdict       an open item whose verdict says it waits on the coordinator (again if it changes)
   DONE <lane>                           every item of the lane is done

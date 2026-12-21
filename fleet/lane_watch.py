@@ -34,7 +34,19 @@ dialog, trust, permission or y/n question) gets a prompt message in the ledger f
 prompt (recorded in lanes.home/.prompts.json, so a restarted watcher does not repeat it); no stall check is typed into
 a pane that shows a prompt, since its Enter would pick the dialog's default answer. Text left unsent in Claude Code's
 input box of an idle session counts as such a prompt. Every Enter the watcher sends is checked: if the text it
-followed still sits in the input box a moment later (FLEET_ENTER_CHECK_S, default 1 s), the Enter is sent again."""
+followed still sits in the input box a moment later (FLEET_ENTER_CHECK_S, default 1 s), the Enter is sent again.
+
+Memory: each lane runs in its own systemd user scope, lane-<slug>.scope under fleet.slice, so every process it starts
+(subagents, verifier, test runs, builds) shares one cgroup: above lanes.memory_high the lane is throttled, above
+lanes.memory_max its largest process is killed (OOMPolicy=continue keeps the rest of the lane). fleet.slice, written by
+install.sh, caps every lane together (lanes.memory_*_total) and asks systemd-oomd to kill the lane under the most memory
+pressure, so the host stays answerable. A watcher whose systemd-run cannot make such a scope says so on start and runs
+lanes without one. A lane's scope is stopped with its session, so processes it left behind go with it.
+The host's memory pressure (PSI some avg60 in /proc/pressure/memory) held at lanes.pressure_avg60 or more for a minute
+gets one memory message in the ledger per episode (until it falls below half), naming the lanes and processes that hold
+the most memory. Running docker containers older than lanes.container_hours that no live lane owns (label
+fleet.lane=<slug> or a compose folder under lanes.home/<slug>) get one containers message each; nothing is stopped.
+Both host messages come from the lane host's id (lanes.host) as the lane."""
 
 import calendar
 import fcntl
@@ -43,11 +55,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
+from datetime import datetime
 
 from . import config
 from .ledger import stamp as msg_stamp
@@ -70,6 +84,11 @@ PROMPT = re.compile(
 )
 RULE = re.compile(r"[\s\u2500-\u257f-]*\Z")
 INPUT = re.compile(r"^\s*\u276f")
+SLICE = "fleet.slice"  # install.sh writes it from systemd/fleet.slice.in: every lane's scope sits in it
+PSI = "/proc/pressure/memory"
+CGROUP_ROOT = "/sys/fs/cgroup"
+PRESSURE_HOLD_S = float(os.environ.get("FLEET_PRESSURE_HOLD_S", "60"))
+CONTAINER_CHECK_S = 600.0
 BUSY = re.compile(
     r"esc to interrupt", re.I
 )  # Claude Code's footer while it works; a working session waits on nothing  # Claude Code's input line, the agent's own prompt between two rules
@@ -210,6 +229,35 @@ def option_value(cmd, opt):
     return spans[-1][2] if spans else ""
 
 
+def scope_args(unit, high="", mx=""):
+    """systemd-run arguments that run a command in its own transient user scope under fleet.slice with these memory
+    limits; the scope ends when its last process does."""
+    a = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=" + SLICE, "-p", "OOMPolicy=continue"]
+    a += ["--unit=" + unit] if unit else []
+    a += ["-p", "MemoryHigh=" + high] if high else []
+    a += ["-p", "MemoryMax=" + mx] if mx else []
+    return a
+
+
+def scoped(cmd, unit, high="", mx=""):
+    """The shell command that runs cmd (a whole shell command line) in the scope unit: every process cmd starts lands in
+    the scope's cgroup and under its memory limits."""
+    return "exec %s -- /bin/sh -c %s" % (" ".join(shlex.quote(x) for x in scope_args(unit, high, mx)), shlex.quote(cmd))
+
+
+def pressure(text):
+    """(some avg10, some avg60) from /proc/pressure/memory, in percent."""
+    for line in text.splitlines():
+        if line.startswith("some "):
+            f = dict(x.split("=", 1) for x in line.split()[1:] if "=" in x)
+            return float(f.get("avg10", 0)), float(f.get("avg60", 0))
+    return 0.0, 0.0
+
+
+def size(n):
+    return "%.1fG" % (n / 2**30) if n >= 2**30 else "%dM" % (n // 2**20)
+
+
 def epoch(t):
     try:
         return calendar.timegm(time.strptime(t, "%Y%m%dT%H%M%SZ"))
@@ -263,6 +311,13 @@ class Watcher:
         self.prompts_path = os.path.join(self.home, ".prompts.json")
         pr = self._load(self.prompts_path, {})
         self.prompts = pr if isinstance(pr, dict) else {}
+        self.mem = (L["memory_high"], L["memory_max"])
+        self.pressure_avg60, self.container_s = float(L["pressure_avg60"]), float(L["container_hours"]) * 3600
+        self.health_path = os.path.join(self.home, ".health.json")
+        h = self._load(self.health_path, {})
+        self.health = h if isinstance(h, dict) else {}
+        self.containers_at = 0.0
+        self.scopes = self.scope_check()
 
     @staticmethod
     def _load(p, empty):
@@ -271,6 +326,30 @@ class Watcher:
                 return json.load(f)
         except (OSError, ValueError):
             return empty
+
+    def scope_check(self):
+        """True when lanes can run in their own capped scope here: systemd-run makes a scope with these limits."""
+        if not any(self.mem):
+            return False
+        why = ""
+        if not shutil.which("systemd-run"):
+            why = "systemd-run is not on PATH"
+        else:
+            try:
+                r = subprocess.run([*scope_args("", *self.mem), "true"], capture_output=True, text=True, timeout=30)
+                why = "" if r.returncode == 0 else (r.stderr.strip() or "exit %d" % r.returncode)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                why = repr(e)
+        if why:
+            print(
+                now(), "lanes run WITHOUT memory limits: no systemd user scope here:", why, file=sys.stderr, flush=True
+            )
+        return not why
+
+    def stop_scope(self, n):
+        """Ends whatever the lane's scope still runs once its session is gone (a server or test run it left behind)."""
+        if self.scopes:
+            subprocess.run(["systemctl", "--user", "stop", n + ".scope"], capture_output=True, timeout=60)
 
     def tm(self, *a, check=False):
         return subprocess.run(["tmux", *self.sock, *a], capture_output=True, text=True, check=check)
@@ -356,7 +435,15 @@ class Watcher:
         model, effort = self.settings(lane)
         base = lane_command(self.cmd, model, effort)
         cmd = base + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
-        r = self.tm("new-session", "-d", "-s", n, "-e", "PATH=" + self.path, "-c", wd, cmd)
+        env = ["-e", "PATH=" + self.path]
+        if self.scopes:
+            if not self.alive(n):
+                self.stop_scope(n)  # a scope left from the lane's last session would refuse the name
+            cmd = scoped(cmd, n, *self.mem)
+            env += (
+                ["-e", "XDG_RUNTIME_DIR=" + os.environ["XDG_RUNTIME_DIR"]] if os.environ.get("XDG_RUNTIME_DIR") else []
+            )
+        r = self.tm("new-session", "-d", "-s", n, *env, "-c", wd, cmd)
         if r.returncode != 0:
             if self.alive(n):
                 self.mark_started(slug)
@@ -512,6 +599,7 @@ class Watcher:
             print(now(), "clear failed", n, file=sys.stderr, flush=True)
             self.errors += 1
             return False
+        self.stop_scope(n)
         return True
 
     def forget_prompt(self, slug):
@@ -601,9 +689,154 @@ class Watcher:
     def stage(self):
         """One pass. Raises when any lane failed to start or take a message, so the pass counts as failed."""
         self.errors = 0
+        self.check_host()  # first: it must still report when the ledger reads below time out under memory pressure
         self._stage()
         if self.errors:
             raise RuntimeError("%d lane start or delivery failure(s) this pass" % self.errors)
+
+    def check_host(self):
+        """The host checks: memory pressure, then old containers. Never fails the pass; a failed report is retried."""
+        for f in (self.check_pressure, self.check_containers):
+            try:
+                f()
+            except Exception as e:
+                print(now(), f.__name__, "failed:", repr(e), file=sys.stderr, flush=True)
+
+    def host_message(self, kind, words):
+        self.st.write(
+            "messages/%s-%s-lane.json" % (msg_stamp(), re.sub(r"[^A-Za-z0-9._-]", "-", self.host)),
+            {"at": now(), "from_lane": self.host, "item": "", "kind": kind, "words": words},
+            0,
+        )
+
+    def lane_memory(self):
+        """[(lanes, bytes)] for each cgroup a lane session runs in, largest first; lanes sharing a cgroup share a row."""
+        r = self.tm("list-panes", "-a", "-F", "#{session_name} #{pane_pid}")
+        groups = {}
+        for line in r.stdout.splitlines() if r.returncode == 0 else []:
+            name, _, pid = line.partition(" ")
+            if not name.startswith("lane-"):
+                continue
+            try:
+                with open("/proc/%s/cgroup" % pid) as f:
+                    cg = f.read().strip().rsplit(":", 1)[-1]
+            except OSError:
+                continue
+            groups.setdefault(cg, set()).add(name)
+        out = []
+        for cg, names in groups.items():
+            try:
+                with open(CGROUP_ROOT + cg + "/memory.current") as f:
+                    out.append(("+".join(sorted(names)), int(f.read())))
+            except (OSError, ValueError):
+                pass
+        return sorted(out, key=lambda x: -x[1])
+
+    @staticmethod
+    def top_processes(k=3):
+        """[(command, cgroup leaf, bytes)] of the k processes with the most resident memory."""
+        page, out = os.sysconf("SC_PAGE_SIZE"), []
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/%s/statm" % pid) as f:
+                    rss = int(f.read().split()[1]) * page
+                with open("/proc/%s/comm" % pid) as f:
+                    comm = f.read().strip()
+                with open("/proc/%s/cgroup" % pid) as f:
+                    leaf = f.read().strip().rsplit("/", 1)[-1]
+            except (OSError, ValueError, IndexError):
+                continue
+            out.append((comm, leaf, rss))
+        return sorted(out, key=lambda x: -x[2])[:k]
+
+    def check_pressure(self):
+        """Memory pressure held at pressure_avg60 or more for PRESSURE_HOLD_S: one message per episode."""
+        if not self.pressure_avg60:
+            return
+        try:
+            with open(PSI) as f:
+                avg10, avg60 = pressure(f.read())
+        except OSError:
+            return  # no PSI on this kernel
+        t, h = time.time(), self.health
+        if avg60 < self.pressure_avg60 / 2:
+            if h.get("high_since") or h.get("reported"):
+                h.pop("high_since", None), h.pop("reported", None)
+                atomic_json(self.health_path, h)
+            return
+        if avg60 < self.pressure_avg60 or h.get("reported"):
+            return
+        if not h.get("high_since"):
+            h["high_since"] = t
+            atomic_json(self.health_path, h)
+        if t - h["high_since"] < PRESSURE_HOLD_S:
+            return
+        lanes = ", ".join("%s %s" % (n, size(b)) for n, b in self.lane_memory()[:5]) or "none found"
+        procs = ", ".join("%s (%s) %s" % (c, leaf, size(b)) for c, leaf, b in self.top_processes())
+        words = (
+            "Memory pressure on %s: some avg60 %.1f%% (avg10 %.1f%%) for %d s. Lanes by memory: %s. "
+            "Largest processes: %s. Stop or shrink the heaviest work before the host stalls."
+            % (self.host, avg60, avg10, t - h["high_since"], lanes, procs)
+        )
+        print(now(), "memory pressure:", words, file=sys.stderr, flush=True)
+        self.host_message("memory", words)
+        h["reported"] = True
+        atomic_json(self.health_path, h)
+
+    def containers(self):
+        """[(id, name, created epoch, lane label, compose folder)] of the running docker containers; [] without docker."""
+        if not self.container_s or not shutil.which("docker"):
+            return []
+        fmt = '{{.ID}}\t{{.Names}}\t{{.CreatedAt}}\t{{.Label "fleet.lane"}}\t'
+        fmt += '{{.Label "com.docker.compose.project.working_dir"}}'
+        r = subprocess.run(["docker", "ps", "--no-trunc", "--format", fmt], capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise RuntimeError("docker ps: " + r.stderr.strip()[:200])
+        out = []
+        for line in r.stdout.splitlines():
+            f = (line.split("\t") + [""] * 5)[:5]
+            try:  # 2026-12-21 05:03:07 +0000 UTC
+                created = datetime.strptime(" ".join(f[2].split()[:3]), "%Y-%m-%d %H:%M:%S %z").timestamp()
+            except ValueError:
+                continue
+            out.append((f[0], f[1], created, f[3], f[4]))
+        return out
+
+    def check_containers(self):
+        """Running containers older than container_hours that no live lane owns: one message per new container."""
+        if not self.container_s or time.time() - self.containers_at < CONTAINER_CHECK_S:
+            return
+        self.containers_at = time.time()
+        found = self.containers()
+        r = self.tm("list-sessions", "-F", "#{session_name}")
+        live = {x[5:] for x in r.stdout.split() if x.startswith("lane-")} if r.returncode == 0 else set()
+
+        def owned(label, folder):
+            if label in live:
+                return True
+            rel = os.path.relpath(folder, self.home) if folder else ".."
+            return not rel.startswith("..") and rel.split(os.sep)[0] in live
+
+        seen = set(self.health.get("containers", []))
+        stray = [c for c in found if time.time() - c[2] > self.container_s and not owned(c[3], c[4])]
+        new = [c for c in stray if c[0] not in seen]
+        if new:
+            words = (
+                "Docker containers on %s running over %g h that no live lane owns: %s. They hold memory outside every "
+                "lane's limit; remove each with docker rm -f NAME once nothing needs it. A lane labels its own with "
+                "--label fleet.lane=<slug>."
+                % (
+                    self.host,
+                    self.container_s / 3600,
+                    ", ".join("%s (%d h)" % (c[1], (time.time() - c[2]) // 3600) for c in new),
+                )
+            )
+            self.host_message("containers", words)
+            print(now(), "containers:", words, file=sys.stderr, flush=True)
+        keep = sorted({c[0] for c in stray})  # a container that stops or is claimed is forgotten
+        if keep != sorted(seen):
+            self.health["containers"] = keep
+            atomic_json(self.health_path, self.health)
 
     def claim(self, name):
         """Writes this machine as the lane's host under a generation-match condition. True when the lane is ours."""

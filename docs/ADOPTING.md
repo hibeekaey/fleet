@@ -135,6 +135,14 @@ If a lane's pane still stops at an interactive prompt (a trust, permission or y/
 
 Text left unsent in an idle Claude Code session's input box counts as such a prompt too (an Enter that did not register). The watcher also checks every Enter it sends: if the text it typed still sits in the input box a moment later (`FLEET_ENTER_CHECK_S`, default 1 second), and the session is not working, it sends the Enter again, up to three times in all.
 
+## One lane cannot starve the host
+
+Every process a lane starts (subagents, the verifier, test runs, builds) runs in the lane's own systemd user scope, `lane-<slug>.scope`, inside `fleet.slice`; the watcher wraps the lane command in `systemd-run --user --scope`. Above `lanes.memory_high` (default 5G) the lane is throttled; above `lanes.memory_max` (default 6G) the kernel kills its largest process and the lane goes on (`OOMPolicy=continue`). The installer writes `fleet.slice` with `lanes.memory_high_total` and `lanes.memory_max_total` (defaults 70% and 75% of the host) for all lanes together, so ssh, the watcher and docker keep the rest, and asks systemd-oomd to end the lane under the most memory pressure once the slice's pressure stays above 50% for 20 seconds. The defaults fit a 16 GB host running about 8 lanes; size them in `fleet.toml` for others, or set the lane values to `""` to run lanes without limits. The install fails when a lane scope's limit would not hold (no systemd-run, or the memory controller not delegated to the user's systemd), and notes when systemd-oomd is not running (install it as root: `apt-get install systemd-oomd`). A lane's scope is stopped with its session, so a server or test run it left behind ends too. Lanes started before this was installed keep running outside a scope until their next start.
+
+The watcher also reports, through the ledger with the lane host's id in place of a lane, so `fleet-coord-watch` prints `MSG <host> memory | ...` or `MSG <host> containers | ...`:
+- `memory`: the host's memory pressure (`some avg60` in `/proc/pressure/memory`) held at `lanes.pressure_avg60` percent (default 10) or more for a minute, once per episode, naming the lanes and processes that hold the most memory. The check runs before each pass reads the ledger and is also written to the watcher's journal.
+- `containers`: running docker containers older than `lanes.container_hours` (default 4) that no live lane owns, once each. A container belongs to a lane when it carries `--label fleet.lane=<slug>` (the start prompt asks lanes to set it) or is a compose project under `lanes.home/<slug>`. Docker runs containers outside every lane's limit, so nothing stops them automatically; remove them with `docker rm -f`.
+
 ## What a lane does
 
 1. The watcher sees the lane `queued`, creates `~/lanes/<slug>/`, starts the agent in tmux with the start prompt, and marks it `running`.

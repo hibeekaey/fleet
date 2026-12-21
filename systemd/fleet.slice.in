@@ -1,0 +1,13 @@
+# fleet-install: written by install.sh; edits are replaced on the next install
+# Every lane's scope (lane-<slug>.scope, made by fleet-lane-watch) sits in this slice: these limits hold all lanes
+# together, so the rest of the host (ssh, the watcher, docker) keeps the remainder. Under sustained memory pressure
+# systemd-oomd ends the lane with the most reclaim activity instead of letting the host thrash.
+[Unit]
+Description=Fleet lanes (every lane's scope)
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=@MEMORY_HIGH@
+MemoryMax=@MEMORY_MAX@
+ManagedOOMMemoryPressure=kill
+ManagedOOMMemoryPressureLimit=50%
+ManagedOOMMemoryPressureDurationSec=20s
