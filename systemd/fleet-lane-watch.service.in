@@ -11,5 +11,7 @@ Restart=always
 RestartSec=10
 # lanes run in a tmux server this service starts; restarting the watcher must not end them
 KillMode=process
+# the tmux server can sit in this unit's cgroup: systemd-oomd ends a lane, never every lane at once through it
+ManagedOOMPreference=avoid
 [Install]
 WantedBy=default.target

@@ -16,7 +16,8 @@ def env(tmp_path, monkeypatch):
     sock = "fleet-test-%d" % os.getpid()
     cfg.write_text(
         '[store]\nbackend = "local"\npath = "%s"\n[lanes]\nhome = "%s"\ncommand = "sh -c \'sleep 600\' lane"\n'
-        'poll_seconds = 0.2\ntmux_socket = "%s"\n' % (tmp_path / "store", tmp_path / "lanes", sock)
+        'poll_seconds = 0.2\ntmux_socket = "%s"\nmemory_high = ""\nmemory_max = ""\npressure_avg60 = 0\ncontainer_hours = 0\n'
+        % (tmp_path / "store", tmp_path / "lanes", sock)
     )
     e = dict(
         os.environ,
