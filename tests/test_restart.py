@@ -116,6 +116,8 @@ def test_dead_session_is_restarted_once(env):
     assert run(env, "lane_watch", "--once").returncode == 0
     assert sessions(env) == ["lane-a"]
     assert os.path.exists(os.path.join(env["_tmp"], "lanes", "a", ".started"))
+    # a pass sees it running, so it started; a session gone before any pass saw it is a failed start (test_failed_starts)
+    assert run(env, "lane_watch", "--once").returncode == 0
     subprocess.run(["tmux", "-L", env["_sock"], "kill-session", "-t", "=lane-a"])
     assert run(env, "lane_watch", "--once").returncode == 0
     assert sessions(env) == []

@@ -125,7 +125,7 @@ On a machine with the `coordinator` role, the installer adds `fleet-coord-hook` 
 - start it with `FLEET_COORDINATOR_SESSION=1 claude`, or
 - run `fleet-coord-hook --mark --session <session id>` (or pipe a hook event into `fleet-coord-hook --mark` from your own hook, for example one that asks each session its role).
 
-From then on, at the session's start and with every prompt, the hook tells it to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires, so the coordinator hears about every blocked, finished, stalled or cleared lane without being asked. `fleet-coord-hook --unmark --session <id>` turns it off. Unmarked sessions get nothing from the hook.
+From then on, at the session's start and with every prompt, the hook tells it to keep `fleet-coord-watch` running under its Monitor tool and to start it again whenever it expires, so the coordinator hears about every blocked, finished, stalled or cleared lane, and one that keeps failing to start (a `start` message after 3 failed starts in a row), without being asked. `fleet-coord-hook --unmark --session <id>` turns it off. Unmarked sessions get nothing from the hook.
 
 ## Lanes never sit on a prompt
 
