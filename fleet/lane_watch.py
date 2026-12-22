@@ -17,9 +17,9 @@ lanes.command exactly as written. The values used are written on the lane as "la
 A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
 A cleared lane (fleet-ledger set --state cleared, by hand or a coordinator) whose session still runs here -> the
 session is killed within a poll, after any Enter it owes, as the idle path does; the lane stays cleared.
-A running lane with open items and nothing new for lanes.stall_minutes (no pane activity, delivery, move to running
-or watcher start in that time) gets lanes.stall_message typed in
-(once per period) and a stalled message in the ledger for the coordinators.
+A running lane with a todo or doing item and nothing new for lanes.stall_minutes (no pane activity, delivery, move to
+running or watcher start in that time) gets lanes.stall_message typed in (once per period) and a stalled message in the
+ledger for the coordinators. A lane whose open items are all blocked is waiting on someone else and gets neither.
 
 A lane runs on one machine only: a watcher writes its host (lanes.host, default the hostname) into the lane under a
 generation-match condition before it starts the lane, and never starts, feeds or clears a lane another host holds;
@@ -64,6 +64,7 @@ import time
 from datetime import datetime
 
 from . import config
+from .ledger import awaits_progress
 from .ledger import stamp as msg_stamp
 from .store import NotFound, now, open_store, update
 
@@ -486,7 +487,8 @@ class Watcher:
                 f.write(now())
 
     def stall(self, slug, n, act):
-        """A running lane with open items and no session activity for stall_minutes gets one status check per period."""
+        """A running lane with a todo or doing item and no session activity for stall_minutes gets one status check per period
+        (a lane whose open items are all blocked is waiting on someone else and gets none; awaits_progress)."""
         t = time.time()
         quiet_since = max(act, self.woke.get(slug, 0), self.started_at)
         if (
@@ -924,7 +926,7 @@ class Watcher:
                 if got or (new == "running" and s != "running"):
                     self.woke[slug] = time.time()
                 waiting = self.prompted(slug, n, act)
-                if s == "running" and openw and not waiting:
+                if s == "running" and awaits_progress(items) and not waiting:
                     self.stall(slug, n, act)
                 if time.time() - last > self.idle_s:
                     if not self.kill(n):

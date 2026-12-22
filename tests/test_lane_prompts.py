@@ -334,3 +334,45 @@ def test_idle_lane_with_unsent_text_is_reported_as_a_prompt(env):
     w.tm = scripted([typed_box("queued") + "✻ Working… (esc to interrupt)\n"], sent)
     w.stage()
     assert len(prompt_msgs(env)) == 1, "a working session with a queued message waits on nothing"
+
+
+def test_a_lane_whose_open_items_are_all_blocked_gets_no_stall_check_or_noprogress(env, tmp_path):
+    # It waits on someone else: each typed check was screen output that kept an idle-stopping host awake (22 Dec 2026).
+    from fleet import config, coord_watch, lane_watch
+
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
+    run(env, "ledger", "set", "a", "--state", "running")
+    run(env, "ledger", "item", "a", "x", "--status", "blocked", "--verdict", "waits on the coordinator")
+    cfg = config.load()
+    typed = []
+
+    def watcher():
+        w = lane_watch.Watcher(cfg, lane_watch.open_store(cfg))
+        w.stall_s, w.started_at = 60, time.time() - 3600
+        base = pane([IDLE], int(time.time()) - 600)
+
+        def tm(*a, **k):
+            if a[0] == "send-keys":
+                typed.append(a)
+            return base(*a, **k)
+
+        w.tm, w.deliver = tm, (lambda slug: False)
+        return w
+
+    st = coord_watch.open_store(cfg, readonly=True)
+    S, out = coord_watch.load_state(str(tmp_path / "none.json")), []
+    t = time.time()
+    watcher().stage()
+    for dt in (0, 90, 200):
+        coord_watch.scan(st, S, 60, out.append, t=t + dt)
+    noprogress = [o for o in out if o.startswith("NOPROGRESS")]
+    assert typed == [] and noprogress == [], "all-blocked: no status check typed in, no NOPROGRESS"
+    assert any(o.startswith("BLOCKED a | x") for o in out), "the block itself is still reported"
+
+    run(env, "ledger", "item", "a", "x", "--status", "doing")
+    watcher().stage()
+    for dt in (300, 400):
+        coord_watch.scan(st, S, 60, out.append, t=t + dt)
+    assert typed, "a doing item: the stall check goes in again"
+    assert [o for o in out if o.startswith("NOPROGRESS")] == ["NOPROGRESS a 1 | x"], "a doing item: NOPROGRESS again"
