@@ -97,6 +97,13 @@ def parser():
     return a
 
 
+def awaits_progress(items):
+    """Whether a lane's items still expect it to act: any item that is neither done nor blocked. A lane whose open items
+    are all blocked is waiting on someone else, so the watchers neither type a stall check into it nor report NOPROGRESS
+    (each check is screen output that kept an idle-stopping host awake, 22 Dec 2026). A message still wakes it."""
+    return any(i.get("status") not in ("done", "blocked") for i in items)
+
+
 def stamp():
     """A time-ordered, unique object name stem: two writes in one second never collide and sort in order."""
     t = time.time()

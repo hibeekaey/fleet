@@ -10,7 +10,7 @@ Reads the ledger every --poll seconds and prints one line per new event:
   WAITING <lane> | item | verdict       an open item whose verdict says it waits on the coordinator (again if it changes)
   DONE <lane>                           every item of the lane is done
   CLEARED <lane>                        the lane was cleared
-  NOPROGRESS <lane> <min> | open items  running with open items and no item change for --stall minutes (once per period)
+  NOPROGRESS <lane> <min> | open items  running with a todo or doing item and no item change for --stall minutes (once per period)
   READFAIL <n> | error                  the ledger read failed n times in a row (printed at 5 and 30)
 The state file (default: coord-watch.json in the state folder) records what was printed, so a restarted watch does
 not repeat events; an event is recorded right after it is printed. One run per state file at a time."""
@@ -25,6 +25,7 @@ import sys
 import time
 
 from . import config
+from .ledger import awaits_progress
 from .store import NotFound, open_store
 
 WAITS = re.compile(
@@ -109,7 +110,8 @@ def scan(st, S, stall_s, say, save=lambda: None, t=None):
         L["state"] = state
         save()
         quiet = t - L.get("changed", t)
-        if state == "running" and open_items and quiet > stall_s and t - L.get("nudged", 0) > stall_s:
+        # NOPROGRESS only for a lane that still has something to do: all-blocked open items wait on someone else.
+        if state == "running" and awaits_progress(items) and quiet > stall_s and t - L.get("nudged", 0) > stall_s:
             L["nudged"] = t
             say("NOPROGRESS %s %d | %s" % (slug, quiet // 60, "; ".join(open_items)[:400]))
             save()
