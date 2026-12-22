@@ -28,6 +28,12 @@ Restart-safe: one watcher per lane home (a lock in lanes.home), lane sessions ar
 so a restarted watcher adopts them instead of starting them again, and the delivery record and
 start attempts are written atomically after every change. --once runs one pass and exits 1 if it failed; 30 failed passes in a row stop the
 watcher with exit 1 so the service manager restarts it and the failure shows.
+A start fails when tmux refuses it, the lane command exits within a second, or its session is gone before the next pass
+sees it alive; it is retried every FLEET_LANE_RETRY_S seconds. A lane that ran before resumes its conversation (claude
+--continue, marked by lanes.home/<slug>/.started); when a resumed start fails and Claude Code keeps no conversation for
+the lane's folder, the marker is dropped so the next try starts fresh. After START_FAILS_TOLD (3) failed starts in a
+row (each within START_FAILS_GAP_S of the last), a start message in the ledger from the lane tells the coordinators,
+once until the lane is seen running (recorded in lanes.home/.start-fails.json, so a restarted watcher does not repeat it).
 Messages wait FLEET_LANE_SETTLE_S seconds (default 20) after a session starts, so the agent is ready to read them.
 A lane pane that has sat quiet for PROMPT_QUIET_S seconds with an interactive prompt at its bottom (a Claude Code
 dialog, trust, permission or y/n question) gets a prompt message in the ledger for the coordinators, once per distinct
@@ -71,6 +77,8 @@ from .store import NotFound, now, open_store, update
 START_RETRY_S = float(os.environ.get("FLEET_LANE_RETRY_S", "60"))
 MAX_FAILS = 30
 START_CHECK_S = 1.0
+START_FAILS_TOLD = 3  # failed starts in a row before the coordinators are told, once until the lane starts
+START_FAILS_GAP_S = max(5 * START_RETRY_S, 300.0)  # failures further apart than this are not in a row
 SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
 PROMPT_QUIET_S = float(os.environ.get("FLEET_PROMPT_QUIET_S", "20"))
 ENTER_TRIES = 3  # an Enter that left the text in the input box is sent again, up to this many times in all
@@ -309,6 +317,9 @@ class Watcher:
         self.pending = pend if isinstance(pend, dict) else {}
         self.errors, self.took = 0, True
         self.tried = self._load(self.tried_path, {})
+        self.start_fails_path = os.path.join(self.home, ".start-fails.json")
+        sf = self._load(self.start_fails_path, {})
+        self.start_fails = sf if isinstance(sf, dict) else {}
         self.prompts_path = os.path.join(self.home, ".prompts.json")
         pr = self._load(self.prompts_path, {})
         self.prompts = pr if isinstance(pr, dict) else {}
@@ -450,18 +461,21 @@ class Watcher:
                 self.mark_started(slug)
                 print(now(), "adopted", n, flush=True)
             else:
-                print(now(), "start failed", n, r.stderr.strip(), file=sys.stderr, flush=True)
-                self.errors += 1
+                self.start_failed(slug, n, r.stderr.strip())
                 return
         else:
             time.sleep(START_CHECK_S)
             if not self.alive(n):
-                print(now(), "start failed", n, "the lane command exited at once", file=sys.stderr, flush=True)
-                self.errors += 1
+                self.start_failed(slug, n, "the lane command exited at once" + self.fresh_next(slug, resume))
                 return
             with open(marker, "w") as f:
                 f.write(now())
             print(now(), "started", n, flush=True)
+        # Not a success yet: a session that dies before the next pass sees it alive is a failed start (_stage).
+        self.start_fails[slug] = dict(
+            self.fail_entry(slug), pending=True, resumed=bool(r.returncode == 0 and resume and self.is_claude)
+        )
+        atomic_json(self.start_fails_path, self.start_fails)
         self.woke[slug] = time.time()
         fields = dict(state="running", session=n, last_active=now())
         if r.returncode == 0:  # what this session runs, for the lane map; an adopted session's settings are unknown
@@ -477,6 +491,72 @@ class Watcher:
                 dict(c, **dict(fields, state=c.get("state"))) if c.get("state") == "cleared" else dict(c, **fields)
             ),
         )
+
+    def has_conversation(self, wd):
+        """Whether Claude Code keeps a conversation for folder wd (~/.claude/projects/<wd, each non-alphanumeric
+        character as ->/*.jsonl). Unknown layouts read as none, which only costs a resume."""
+        d = os.path.join(os.path.expanduser("~"), ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", wd))
+        try:
+            return any(f.endswith(".jsonl") for f in os.listdir(d))
+        except OSError:
+            return False
+
+    def fresh_next(self, slug, resumed):
+        """After a resumed start died at once: with no conversation to continue (claude --continue then exits at once,
+        every try; lane-dependabot, 22 Dec 2026, 652 failed starts), drop the marker so the next try starts fresh. A
+        conversation that exists is kept, and the failure is only counted."""
+        if not (resumed and self.is_claude):
+            return ""
+        wd = os.path.join(self.home, slug)
+        if self.has_conversation(wd):
+            return " while resuming (its conversation is kept)"
+        try:
+            os.remove(os.path.join(wd, ".started"))
+        except FileNotFoundError:
+            pass
+        return " while resuming with no conversation to continue; the next start is fresh"
+
+    def fail_entry(self, slug):
+        """The lane's failed-start record; failures more than START_FAILS_GAP_S apart (a lane cleared and queued again,
+        a watcher down for a while) are not in a row, so an old record starts again from zero."""
+        f = self.start_fails.get(slug)
+        try:
+            f = {"count": int(f["count"]), "told": f["told"] is True, "at": float(f["at"])}
+        except (TypeError, KeyError, ValueError):
+            return {"count": 0, "told": False, "at": 0.0}
+        return f if time.time() - f["at"] <= START_FAILS_GAP_S else {"count": 0, "told": False, "at": 0.0}
+
+    def start_failed(self, slug, n, why):
+        """Counts a failed start (the pass fails too). START_FAILS_TOLD in a row tell the coordinators once, until the
+        lane starts; a failed report is retried at the next failed start."""
+        print(now(), "start failed", n, why, file=sys.stderr, flush=True)
+        self.errors += 1
+        f = self.fail_entry(slug)
+        f = self.start_fails[slug] = dict(f, count=f["count"] + 1, at=time.time())
+        if f["count"] >= START_FAILS_TOLD and not f["told"]:
+            try:
+                self.st.write(
+                    "messages/%s-%s-lane.json" % (msg_stamp(), slug),
+                    {
+                        "at": now(),
+                        "from_lane": slug,
+                        "item": "",
+                        "kind": "start",
+                        "words": "%s on %s failed to start %d times in a row (last: %s); the watcher retries every %gs."
+                        % (n, self.host, f["count"], why[:300], START_RETRY_S),
+                    },
+                    0,
+                )
+                f["told"] = True
+            except Exception as e:
+                print(now(), "start report failed", n, repr(e), file=sys.stderr, flush=True)
+        atomic_json(self.start_fails_path, self.start_fails)
+
+    def start_ok(self, slug):
+        """A lane seen alive on a pass after its start: failed starts count from zero again, and are reported again."""
+        if slug in self.start_fails:
+            del self.start_fails[slug]
+            atomic_json(self.start_fails_path, self.start_fails)
 
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""
@@ -873,6 +953,21 @@ class Watcher:
                 continue  # another machine runs this lane; it moves only by hand (fleet-ledger set --host)
             n, s = "lane-" + slug, lane.get("state", "queued")
             live = self.alive(n)
+            pend = self.start_fails.get(slug)
+            if not live and isinstance(pend, dict) and pend.get("pending"):
+                if s in ("queued", "running"):
+                    # started, but gone before this pass saw it alive: a failed start (claude can take longer than
+                    # START_CHECK_S to give up on a resume)
+                    self.start_fails[slug] = dict(pend, pending=False)
+                    self.start_failed(
+                        slug,
+                        n,
+                        "the lane session ended before the next pass" + self.fresh_next(slug, pend.get("resumed")),
+                    )
+                else:  # cleared or idle on purpose: nothing failed
+                    self.start_ok(slug)
+            elif live:
+                self.start_ok(slug)
             if s in ("queued", "running") and not live:
                 if time.time() - self.tried.get(slug, 0) > START_RETRY_S:
                     self.tried[slug] = time.time()
