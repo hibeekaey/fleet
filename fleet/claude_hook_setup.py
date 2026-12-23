@@ -2,7 +2,7 @@
 
 python -m fleet.claude_hook_setup --settings FILE --command CMD [--hook coord|guard] (--add | --remove)
 coord (the default): fleet-coord-hook on SessionStart and UserPromptSubmit, for the coordinator role.
-guard: fleet-lane-guard on PreToolUse for the tools that open a dialog, for the lanes role.
+guard: fleet-lane-guard on PreToolUse for the tools that open a dialog or run a shell command, for the lanes role.
 Prints "changed" or "unchanged". A settings file that is not a JSON object is left alone (exit 2)."""
 
 import argparse
@@ -15,7 +15,7 @@ HOOKS = {
     "guard": {
         "events": ("PreToolUse",),
         "tag": "fleet-lane-guard",
-        "matcher": "AskUserQuestion|EnterPlanMode",
+        "matcher": "AskUserQuestion|EnterPlanMode|Bash|Monitor",
     },
 }
 

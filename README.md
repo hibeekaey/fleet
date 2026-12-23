@@ -73,7 +73,7 @@ Claude Code is a deliberate execution environment, not a temporary limitation aw
 
 The lane command is configurable, with Opus at medium effort and `bypassPermissions` as the default. Each lane can run its own model and effort: give it `--model` and `--effort` when you place it, or a `--role` whose row in the lane machine's `[lanes.models]` sets them; the watcher sets `--model` and `--effort` in the lane command from those, and a lane with neither runs the command exactly as written. The lane map shows each lane's model. A lane can invoke Codex or another configured verifier; Fleet does not prescribe the verifier's model or reasoning effort. The coordinator must evaluate verification evidence, not assume a successful verdict proves the intended outcome.
 
-Lanes run unattended, so a lane never waits at a prompt: it asks only through `fleet-ledger ask`, which reaches the coordinator's watch within a minute. On a lane machine the installer adds `fleet-lane-guard` to Claude Code, which refuses AskUserQuestion and entering plan mode in any session under `lanes.home` and points it at `fleet-ledger ask`. Should a lane's pane still stop at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` writes a `prompt` message to the ledger, once per distinct prompt, and `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>` so the coordinator answers it.
+Lanes run unattended, so a lane never waits at a prompt: it asks only through `fleet-ledger ask`, which reaches the coordinator's watch within a minute. On a lane machine the installer adds `fleet-lane-guard` to Claude Code, which refuses AskUserQuestion and entering plan mode in any session under `lanes.home` and points it at `fleet-ledger ask`. The same guard refuses a shell command that would print environment or secret values into a lane's session (a Cloud Run or App Hosting resource dump, `doppler secrets get`, `printenv`) unless its output goes straight into `fleet-env-names`, which prints the names only, or into a file or variable. Should a lane's pane still stop at an interactive prompt (a trust, permission or y/n question), `fleet-lane-watch` writes a `prompt` message to the ledger, once per distinct prompt, and `fleet-coord-watch` prints `PROMPT <lane> | <prompt text>` so the coordinator answers it.
 
 One lane cannot starve the lane host: each lane runs with everything it starts in its own systemd scope with a memory limit, all lanes together sit in one slice with a limit of their own, and systemd-oomd ends the lane under the most memory pressure instead of letting the host thrash. The watcher reports sustained host memory pressure, naming the heaviest lanes, and docker containers no live lane owns; see [docs/ADOPTING.md](docs/ADOPTING.md#one-lane-cannot-starve-the-host).
 
@@ -105,7 +105,8 @@ See [using the projects together](https://github.com/hibeekaey/agentic-engineeri
 | `fleet-store` | Read the store directly (`ls`, `cat`, `grep` by bucket path, e.g. `fleet-store ls ledger/messages`) with the package's own client; no rclone |
 | `fleet-coord-watch` | Print one line per lane event for a coordinator session |
 | `fleet-coord-hook` | Keep a coordinator session's watch running |
-| `fleet-lane-guard` | Refuse dialogs (AskUserQuestion, plan mode) in a lane session; the lane asks through `fleet-ledger ask` (lane machine) |
+| `fleet-lane-guard` | Refuse dialogs (AskUserQuestion, plan mode) in a lane session, and shell commands that would print env or secret values into it (lane machine) |
+| `fleet-env-names` | Read a resource or environment dump on stdin and print the variable names only, never a value |
 
 ## License
 
