@@ -71,6 +71,8 @@ def plain(args, key, required=True):
         raise ValueError("%s must be %stext" % (key, "non-empty " if required else ""))
     if len(v) > MAX_TEXT:
         raise ValueError("%s is longer than %d characters" % (key, MAX_TEXT))
+    if "\x00" in v or any(0xD800 <= ord(c) <= 0xDFFF for c in v):
+        raise ValueError("%s holds a NUL or an unpaired surrogate character" % key)
     return v
 
 
@@ -88,12 +90,12 @@ def argv_for(lane, name, args):
         status = args.get("status")
         if status not in STATUSES:
             raise ValueError("status must be one of %s" % ", ".join(STATUSES))
-        out = ["item", lane, plain(args, "title"), "--status", status]
+        # options joined to their values with "=" and free text after "--", so text such as "-h" or "--item=x" is
+        # only ever text, never an option of fleet-ledger
         verdict = plain(args, "verdict", required=False)
-        return out + (["--verdict", verdict] if verdict else [])
-    out = ["ask", lane, plain(args, "text")]
+        return ["item", lane, "--status=" + status, "--verdict=" + verdict, "--", plain(args, "title")]
     item = plain(args, "item", required=False)
-    return out + (["--item", item] if item else [])
+    return ["ask", lane, "--item=" + item, "--", plain(args, "text")]
 
 
 def call(lane, name, args):
@@ -109,7 +111,9 @@ def call(lane, name, args):
     except subprocess.TimeoutExpired:
         return {"content": [{"type": "text", "text": "fleet-ledger timed out"}], "isError": True}
     out = (r.stdout + r.stderr).strip() or ("ok" if r.returncode == 0 else "failed")
-    return {"content": [{"type": "text", "text": out[-MAX_TEXT:]}], "isError": r.returncode != 0}
+    if r.returncode != 0:  # an error is shown short; a lane's own record (lane_items) is never cut
+        out = out[-MAX_TEXT:]
+    return {"content": [{"type": "text", "text": out}], "isError": r.returncode != 0}
 
 
 def handle(lane, msg):
@@ -117,8 +121,9 @@ def handle(lane, msg):
     method, mid = msg.get("method"), msg.get("id")
     if mid is None:
         return None
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
     if method == "initialize":
-        version = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL
+        version = params.get("protocolVersion") if isinstance(params.get("protocolVersion"), str) else PROTOCOL
         result = {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
@@ -127,8 +132,8 @@ def handle(lane, msg):
     elif method == "tools/list":
         result = {"tools": tools()}
     elif method == "tools/call":
-        p = msg.get("params") or {}
-        result = call(lane, p.get("name"), p.get("arguments") or {})
+        name = params.get("name") if isinstance(params.get("name"), str) else ""
+        result = call(lane, name, params.get("arguments") or {})
     elif method == "ping":
         result = {}
     else:
@@ -150,7 +155,11 @@ def main(argv=None):
         except ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
         else:
-            reply = handle(lane, msg) if isinstance(msg, dict) else None
+            try:
+                reply = handle(lane, msg) if isinstance(msg, dict) else None
+            except Exception as e:  # never end the server: the lane would lose its reports for the session
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": type(e).__name__}}
         if reply is not None:
             sys.stdout.write(json.dumps(reply) + "\n")
             sys.stdout.flush()

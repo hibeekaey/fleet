@@ -6,6 +6,7 @@ FLEET_TMUX_SOCKET, FLEET_MAP_BIND, FLEET_MAP_PORT, FLEET_MAP_CREDENTIALS, FLEET_
 
 import os
 import re
+import shlex
 import sys
 import tomllib
 
@@ -159,6 +160,7 @@ def load():
         L["path"] = [os.path.expanduser(MISE_SHIMS)]  # tools from mise reach lanes, whose shells never activate it
     L["models"] = lane_models(L["models"], p)
     L["overrides"] = lane_overrides(L["overrides"], p)
+    prompt_error(L["prompt"], "lanes.prompt", p)
     for k in MEMORY_KEYS:
         if not MEMORY.fullmatch(L[k]):
             raise ConfigError(
@@ -198,6 +200,44 @@ def value_error(key, v):
 
 
 OVERRIDE_KEYS = ("command", "prompt")
+PROMPT_KEYS = ("lane_name", "lane_slug", "request_name", "request_words")
+# claude options that take several values: the watcher puts the prompt last, so a command ending in one of these
+# would have the prompt read as one more value and the lane would never start
+MANY_VALUE_OPTIONS = (
+    "--mcp-config",
+    "--tools",
+    "--allowedTools",
+    "--allowed-tools",
+    "--disallowedTools",
+    "--disallowed-tools",
+    "--add-dir",
+    "--betas",
+    "--plugin-dir",
+)
+
+
+def prompt_error(text, where, p):
+    try:
+        text.format(**{k: "x" for k in PROMPT_KEYS})
+    except (KeyError, IndexError, ValueError, AttributeError) as e:
+        raise ConfigError(
+            "%s: %s can use only {%s} (write a literal brace as {{ or }}): %r" % (p, where, "}, {".join(PROMPT_KEYS), e)
+        ) from None
+
+
+def command_error(text, where, p):
+    try:
+        words = shlex.split(text)
+    except ValueError as e:
+        raise ConfigError("%s: %s is not a valid command: %s" % (p, where, e)) from None
+    if not words:
+        raise ConfigError("%s: %s is empty" % (p, where))
+    opts = [w for w in words[1:] if w.startswith("-")]
+    if opts and opts[-1].split("=")[0] in MANY_VALUE_OPTIONS and "=" not in opts[-1]:
+        raise ConfigError(
+            "%s: %s ends with %s, which takes several values, so the lane's prompt would be read as one "
+            "of them: move it before a single-value option such as --permission-mode" % (p, where, opts[-1])
+        )
 
 
 def lane_overrides(overrides, p):
@@ -218,6 +258,10 @@ def lane_overrides(overrides, p):
                 raise ConfigError("%s: unknown key lanes.overrides.%s.%s (command, prompt)" % (p, slug, k))
             if not isinstance(x, str) or not x.strip():
                 raise ConfigError("%s: lanes.overrides.%s.%s must be a non-empty quoted string" % (p, slug, k))
+        if "command" in v:
+            command_error(v["command"], "lanes.overrides.%s.command" % slug, p)
+        if "prompt" in v:
+            prompt_error(v["prompt"], "lanes.overrides.%s.prompt" % slug, p)
         out[slug] = dict(v)
     return out
 

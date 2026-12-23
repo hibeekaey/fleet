@@ -28,13 +28,13 @@ def fake_ledger(tmp_path, monkeypatch):
     return log
 
 
-def serve(lines, lane="intake"):
+def serve(lines, lane="intake", env=None):
     r = subprocess.run(
         [sys.executable, "-m", "fleet.lane_mcp", lane],
         input="\n".join(lines) + "\n",
         capture_output=True,
         text=True,
-        env=dict(os.environ, PYTHONPATH=SRC),
+        env=dict(env or os.environ, PYTHONPATH=SRC),
         timeout=60,
     )
     return [json.loads(x) for x in r.stdout.splitlines()]
@@ -67,8 +67,8 @@ def test_shell_text_reaches_fleet_ledger_as_one_argument_for_this_lane_only(fake
     assert all(by_id[i]["result"]["isError"] for i in (5, 6, 7))
     calls = [json.loads(x) for x in fake_ledger.read_text().splitlines()]
     assert calls == [
-        ["ask", "intake", hostile],
-        ["item", "intake", "x", "--status", "done", "--verdict", hostile],
+        ["ask", "intake", "--item=", "--", hostile],
+        ["item", "intake", "--status=done", "--verdict=" + hostile, "--", "x"],
         ["lane", "intake"],
     ]
 
@@ -98,9 +98,61 @@ def test_override_gives_one_lane_its_own_command_and_prompt(env):
         '[lanes.overrides.x]\nshell = "y"\n',
         '[lanes.overrides.x]\ncommand = ""\n',
         '[lanes.overrides."Bad Slug"]\ncommand = "y"\n',
+        '[lanes.overrides.x]\ncommand = "claude --permission-mode dontAsk --mcp-config a.json"\n',
+        '[lanes.overrides.x]\nprompt = "report as {\\"tool\\": 1} for {lane_slug}"\n',
+        '[lanes]\nprompt = "{nope}"\n',
     ],
 )
 def test_bad_overrides_are_refused(env, text):
     write_models(env, text)
     with pytest.raises(config.ConfigError):
         config.load()
+
+
+def test_option_like_text_is_only_text_in_the_real_ledger(env, tmp_path):
+    """-h, --help, --item=x as text are stored as text (not help, not an option), and a long record is never cut."""
+    exe = tmp_path / "fleet-ledger"
+    exe.write_text("#!%s\nimport sys\nfrom fleet.ledger import main\nmain()\n" % sys.executable)
+    exe.chmod(0o755)
+    e = {k: v for k, v in env.items() if not k.startswith("_")}
+    e["FLEET_LEDGER_BIN"] = str(exe)
+    run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
+    run(env, "ledger", "place", "intake", "--name", "I", "--request", "r", "--item=-h", "--item=plain")
+    long = "v" * lane_mcp.MAX_TEXT
+    replies = serve(
+        [
+            rpc(1, "tools/call", {"name": "set_item", "arguments": {"title": "-h", "status": "done", "verdict": long}}),
+            rpc(
+                2,
+                "tools/call",
+                {"name": "set_item", "arguments": {"title": "plain", "status": "doing", "verdict": "--item=x"}},
+            ),
+            rpc(3, "tools/call", {"name": "ask_coordinator", "arguments": {"text": "--help"}}),
+            rpc(4, "tools/call", {"name": "lane_items", "arguments": {}}),
+        ],
+        env=e,
+    )
+    by_id = {r["id"]: r for r in replies}
+    assert not any(by_id[i]["result"]["isError"] for i in (1, 2, 3)), replies
+    assert all("usage:" not in by_id[i]["result"]["content"][0]["text"] for i in (1, 2, 3))
+    record = json.loads(by_id[4]["result"]["content"][0]["text"])  # whole, valid JSON
+    items = {i["title"]: i for i in record["items"]}
+    assert items["-h"]["status"] == "done" and items["-h"]["verdict"] == long
+    assert items["plain"]["status"] == "doing" and items["plain"]["verdict"] == "--item=x"
+
+
+def test_bad_input_never_ends_the_server(fake_ledger):
+    replies = serve(
+        [
+            rpc(1, "tools/call", {"name": "ask_coordinator", "arguments": {"text": "hi\u0000there"}}),
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_coordinator","arguments":{"text":"hi\\ud800"}}}',
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": [1, 2]}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": ["x"]}}),
+            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": "x"}),
+            "not json",
+            rpc(6, "ping"),
+        ]
+    )
+    by_id = {r["id"]: r for r in replies}
+    assert by_id[6]["result"] == {} and not fake_ledger.exists()
+    assert by_id[1]["result"]["isError"] and by_id[2]["result"]["isError"]
