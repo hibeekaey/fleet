@@ -39,6 +39,18 @@ container_hours = 4        # running docker containers this old that no live lan
 # review = { model = "example-large-model", effort = "high" }
 # docs = { model = "example-small-model" }
 
+[lanes.overrides]
+# One lane's own start command and/or prompt, keyed by lane slug; every other lane keeps lanes.command and
+# lanes.prompt. Its model and effort are still set as above. Use it to run one lane with fewer tools, for example a
+# lane that reads outside messages and must hold no shell, web access or credentials: no Bash in --tools, an
+# allow-list in its --settings with --permission-mode dontAsk (it must allow mcp__fleet__*), and fleet-lane-mcp for
+# its reports. --restricted ignores user settings, so user-level hooks (the lane guard) do not run there; with no shell
+# that is fine. End the command with a single-value option (the prompt follows it). Start the lane fresh: a lane
+# resumed after the override keeps its earlier conversation.
+# [lanes.overrides.reader]
+# command = "claude --restricted --tools Read,Grep,Glob,Edit,Write,ToolSearch --mcp-config '{\"mcpServers\":{\"fleet\":{\"command\":\"fleet-lane-mcp\",\"args\":[\"reader\"]}}}' --settings /path/reader.settings.json --permission-mode dontAsk"
+# prompt = "You are lane {lane_name}. Read only; report with the fleet tools."
+
 [map]
 bind = "127.0.0.1"         # any other address needs token below
 port = 4310
