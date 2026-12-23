@@ -49,7 +49,7 @@ def env_items(v):
             if isinstance(x, dict):
                 n = next((x[k] for k in ("name", "variable", "key") if isinstance(x.get(k), str)), None)
                 yield safe(n), "secret ref" if any(r in x for r in REF_KEYS) else "value"
-            elif isinstance(x, str):
+            elif isinstance(x, str) and "=" in x:  # NAME=value, as Cloud Build writes env
                 yield safe(x.split("=", 1)[0]), "value"
 
 
@@ -121,12 +121,36 @@ def from_text(text):
     return {"(text)": names} if names else {}
 
 
+def documents(data):
+    """The JSON documents in data, one after another (a loop prints one per pass); ValueError if it is not JSON."""
+    dec, i, docs = json.JSONDecoder(), 0, []
+    while True:
+        while i < len(data) and data[i].isspace():
+            i += 1
+        if i >= len(data):
+            break
+        doc, i = dec.raw_decode(data, i)
+        docs.append(doc)
+    if not docs:
+        raise ValueError("empty")
+    return docs
+
+
 def main(argv=None):
     data = sys.stdin.read()
     try:
-        found = from_json(json.loads(data))
-    except ValueError:
-        found = from_text(data)
+        try:
+            docs = documents(data)
+        except ValueError:
+            found = from_text(data)
+        else:
+            found = {}
+            for d in docs:
+                for where, items in from_json(d).items():
+                    found.setdefault(where, []).extend(items)
+    except RecursionError:
+        print("# input nested too deep to read; values not shown")
+        return 0
     total = 0
     for where, items in found.items():
         seen = dict.fromkeys(items)
@@ -138,6 +162,7 @@ def main(argv=None):
         print("# %d names; values not shown" % total)
     else:
         print("# no environment names found in %d bytes of input; values not shown" % len(data))
+        print("# (gcloud: pass --format=json; doppler: --json or download --no-file --format json)")
     return 0
 
 

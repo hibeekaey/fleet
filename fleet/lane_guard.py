@@ -29,10 +29,11 @@ REFUSAL = (
 PRINT_REFUSAL = (
     "Blocked: this command would print environment or secret values into lane {slug}'s session, which is kept as a "
     "transcript:\n{why}\nA filter does not make a dump safe (one dropped config.env and printed "
-    "config.effectiveEnv). Instead: pipe the dump straight into `fleet-env-names` to see the names only; ask "
-    "gcloud for the fields you need with --format='value(status.url,...)' naming no env, spec or template field; "
-    'or keep the value out of the output (`X="$(doppler secrets get NAME --plain)"`, `> file` in the lane '
-    "folder) and print only a hash, length or yes/no from it."
+    "config.effectiveEnv; another matched a secret's name). Instead: pipe the dump straight into `fleet-env-names` "
+    "for the names only; ask gcloud for the fields you need with --format='value(status.url,...)' naming no env, "
+    "spec or template field; check a value by `| sha256sum`, `| wc -c` or `| grep -q`; or keep it out of the "
+    'output (`X="$(doppler secrets get NAME --plain)"` used by a script, `> file` in the lane folder, `>/dev/null` '
+    "for doppler secrets set)."
 )
 
 

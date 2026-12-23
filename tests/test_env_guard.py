@@ -148,7 +148,8 @@ SAFE = [
     'gcloud run revisions list --service api --format="value(metadata.name)"',
     "gcloud run services describe api --format=json > /home/me/lanes/a/svc.json",
     "( gcloud run services describe api --format=json ) > svc.json",
-    'J=$(gcloud run services describe api --format=json); echo "$J" | jq .status.url',
+    'J=$(gcloud run services describe api --format=json); R=$(echo "$J" | jq -r .status.url); echo "$R"',
+    't=$(gcloud auth print-access-token); curl -s -H "Authorization: Bearer $t" -o /dev/null https://x.example',
     'curl -s -o /dev/null -w "%{http_code}" https://firebaseapphosting.googleapis.com/v1beta/$b',
     "curl -s https://firebaseapphosting.googleapis.com/v1beta/$b/rollouts | jq .",
     "python3 - <<'PY'\nprint('printenv; gcloud run services describe api')\nPY\necho done",
@@ -156,6 +157,23 @@ SAFE = [
     "for p in a b; do gcloud run services describe api --project $p --format=json | fleet-env-names; done",
     'case "$1" in a) gcloud run services describe api --format=json | fleet-env-names ;; *) true ;; esac',
     "set -euo pipefail; echo ok",
+    "for p in a b; do gcloud run services describe api --project $p --format=json; done | fleet-env-names",
+    "while read p; do gcloud run services describe api --project $p --format=json; done < projects.txt > all.json",
+    "{ printenv; } > /home/me/lanes/a/env.txt",
+    "gcloud run services describe api --format=json | jq .spec > /home/me/lanes/a/spec.json",
+    "fleet-env-names < <(gcloud run services describe api --format=json)",
+    "command -v jq &> /dev/null && echo has-jq",
+    "[[ $v =~ ^(a|b)$ ]] && echo yes",
+    "function f { echo hi; }; f",
+    "gcloud run services describe api --format='value[separator=\" \"](status.url,status.latestReadyRevisionName)'",
+    "gcloud run services describe api --format='table[no-heading](status.url)'",
+    "gcloud run services describe api --format=none",
+    't=$(gcloud auth print-access-token); curl -s -H "Authorization: Bearer $t" https://x.example/health',
+    "time -p ls",
+    'curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" https://x.example/v1/things | jq .',
+    'V="$(doppler secrets get K --plain)"; echo "len ${#V} fp $(printf %s "$V" | sha256sum | cut -c1-8)"',
+    'V="$(doppler secrets get CORS_ORIGINS --plain)"; echo "www: $(grep -c www <<<"$V")"',
+    "ps aux | grep lane",
 ]
 REFUSED = [
     "doppler secrets get KEY --plain -p p -c stg",
@@ -185,12 +203,37 @@ REFUSED = [
     "curl -s https://firebaseapphosting.googleapis.com/v1beta/projects/p/locations/l/backends/web/builds | jq .",
     'c() { gcloud run services describe "$1" --format=json | jq .; }; c api',
     'case "$1" in a) printenv ;; *) true ;; esac',
+    'J=$(gcloud run services describe api --format=json); echo "$J" | jq .status.url',
+    "J=$(gcloud run services describe api --format=json); jq '.spec' <<< \"$J\"",
+    "command -v jq &> /dev/null; gcloud run services describe api --format=json | jq .spec",
+    "printenv &> /dev/stdout",
+    "[[ -n $x && ( -n $y ) ]]; printenv",
+    "function f() { :; }; printenv",
+    "function f { printenv; }; f",
+    "for e in $(printenv); do echo $e; done",
+    "for e in $(gcloud run services describe api --format='value(spec.template.spec.containers[0].env)'); do echo $e; done",
+    "gcloud run services list --format='value[separator=\",\"](spec.template.spec.containers[0].env)'",
+    "gcloud run services describe api --format='value(status.url)' --log-http",
+    "tr '\\0' '\\n' < /proc/1234/environ",
+    "declare -p STRIPE_SECRET_KEY",
+    "firebase apphosting:secrets:access stripe-key",
+    "firebase functions:config:get",
+    "gcloud auth print-access-token",
+    "doppler configure get token --plain",
+    'curl -v -H "Authorization: Bearer $t" https://x.example/',
+    "curl -s -o /dev/fd/1 https://run.googleapis.com/v2/projects/p/locations/l/services/api",
+    "time -p printenv",
+    "ps eww 1234",
+    "{ printenv; } | jq -R .",
+    'V="$(doppler secrets get PAYMENT_PATH --plain)"; echo "PAYMENT_PATH=$V"',
+    'V="$(doppler secrets get KEY --plain)"; echo "kind ${V:0:8}"',
 ]
 
 
 @pytest.mark.parametrize("command", SAFE)
-def test_a_command_that_prints_no_value_passes(command):
+def test_a_command_that_prints_no_value_passes(command, capsys):
     assert refusals(command) == []
+    assert "not read" not in capsys.readouterr().err, "passed because it was read, not because it was not"
 
 
 @pytest.mark.parametrize("command", REFUSED)
@@ -198,6 +241,7 @@ def test_a_command_that_would_print_values_is_refused(command):
     assert refusals(command), command
 
 
-def test_a_command_it_cannot_read_passes(capsys):
+def test_a_command_it_cannot_read_passes_unless_it_names_a_dump(capsys):
     assert refusals('echo "unclosed') == []
     assert "not read" in capsys.readouterr().err
+    assert refusals('printenv "unclosed'), "a command it cannot follow that names a dump is refused"

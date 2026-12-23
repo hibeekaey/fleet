@@ -1,19 +1,22 @@
 """Finds the parts of a shell command that would print environment or secret values into a lane's session.
 
 A lane's session is a transcript: whatever a command prints stays in it. A command that dumps a cloud resource (a
-Cloud Run service, an App Hosting build), reads secrets (doppler, Secret Manager) or prints the process environment
-shows values, however its output is then filtered: a filter drops what its author thought of (`config.env`) and keeps
-what they did not (`config.effectiveEnv`), and a name filter matches a secret's name too. So the check is where such
-a command's standard output goes, not what reads it:
+Cloud Run service, an App Hosting build), reads secrets (doppler, Secret Manager, firebase) or prints the process
+environment shows values, however its output is then filtered: a filter drops what its author thought of
+(`config.env`) and keeps what they did not (`config.effectiveEnv`), and a name filter matches a secret's name too. So
+the check is where such a command's output ends up, not what reads it on the way. Data flows down a pipeline: jq,
+python, tee or grep pass on what they read, so a dump reaches wherever the last of them writes.
 
-- into `fleet-env-names` (the names-only helper), straight from the command: passes;
-- into a program that prints only a count or a digest of what it reads (wc, sha256sum and the like, grep -q or -c),
-  straight from the command: passes, since a hash or a line count is how a lane checks a value without seeing it;
-- into a file, /dev/null, or a variable (`X=$(...)`, `export X="$(...)"`): passes, since nothing is printed;
-- anywhere else (the screen, a pipe into jq, python, grep or tee, an argument, stderr): refused.
+- straight into `fleet-env-names` (names only) or a program that prints only a count or a digest (wc, sha256sum,
+  grep -q or -c): passes, since a hash or a count is how a lane checks a value without seeing it;
+- into a file or /dev/null (`> file`, `curl -o file`), or into a variable (`X=$(...)`): passes, nothing is printed;
+- the screen or stderr: refused.
 
-It is a seatbelt against accidents, not a sandbox: a value captured in a file or variable and printed by a later
-command is not followed, and a command it cannot read passes (refusals() returns [] and says why on stderr)."""
+A variable that captured a dump is followed within the command: echo, printf, jq, python and the like refuse to show
+it, while curl -H "Authorization: Bearer $t" or [ -n "$J" ] use it without showing it. The same goes for a
+substitution in an argument. It is a seatbelt against accidents, not a sandbox: a value kept in a file and printed by
+a later command is not followed. A command it cannot read is refused when it names such a source, and passes (said on
+stderr) when it does not."""
 
 import os
 import re
@@ -27,8 +30,9 @@ SAFE_SINKS = ("file", "helper", "capture")
 
 
 class Word:
-    def __init__(self, text, subs, whole_sub):
+    def __init__(self, text, subs, whole_sub, bare=None):
         self.text = text  # quotes removed; a substitution stays as its source text
+        self.bare = text if bare is None else bare  # the same with each substitution's source left out
         self.subs = subs  # [(kind, script)]: kind "cmd" for $(...) and `...`, "proc" for <(...) and >(...)
         self.whole_sub = whole_sub  # NAME=$(...): the word assigns exactly one substitution, so its output is kept
 
@@ -44,6 +48,10 @@ class Redir:
 
 
 META = set("|&;()<> \t\n")
+FD = re.compile(r"\d+(?=[<>])")
+DUP = re.compile(r"[0-9-]+")
+NAMEVAR = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9#?$!@*-])?")
+TEST_END = re.compile(r"\]\](?=[\s;&|)]|\Z)")
 
 
 class Reader:
@@ -84,6 +92,7 @@ class Reader:
                     if s.startswith(op, self.i):
                         if op.startswith("&>"):
                             self.i += len(op)
+                            self.blanks()
                             out.append(Redir("1", op, self.word()))
                         else:
                             self.i += len(op)
@@ -91,13 +100,23 @@ class Reader:
                         break
             elif c in "<>":
                 out.append(self.redir(""))
+            elif s.startswith("[[", self.i) and s[self.i + 2 : self.i + 3] in (" ", "\t", "\n"):
+                m = TEST_END.search(s, self.i)  # [[ ... ]] is a test: it prints nothing, and its ( ) are not groups
+                if not m:
+                    self.error("unclosed [[")
+                out.append(Word(s[self.i : m.end()], [], False))
+                self.i = m.end()
             else:
-                m = re.match(r"\d+(?=[<>])", s[self.i :])
+                m = FD.match(s, self.i)
                 if m:
-                    self.i += m.end()
+                    self.i = m.end()
                     out.append(self.redir(m.group()))
                 else:
                     out.append(self.word())
+
+    def blanks(self):
+        while self.i < len(self.s) and self.s[self.i] in " \t":
+            self.i += 1
 
     def redir(self, fd):
         s = self.s
@@ -107,12 +126,11 @@ class Reader:
             if s.startswith(op, self.i):
                 self.i += len(op)
                 break
-        while self.i < len(s) and s[self.i] in " \t":
-            self.i += 1
+        self.blanks()
         if op in (">&", "<&"):
-            m = re.match(r"[0-9-]+", s[self.i :])
+            m = DUP.match(s, self.i)
             if m:
-                self.i += m.end()
+                self.i = m.end()
                 return Redir(fd or ("1" if op == ">&" else "0"), op, m.group())
             return Redir(fd or "1", "&>", self.word())  # >&file is &>file
         target = self.word()
@@ -195,8 +213,9 @@ class Reader:
                 parts.append("lit")
                 self.i += 1
         joined = "".join(text)
+        bare = "".join("\0" if k == "sub" else t for t, k in zip(text, parts, strict=True))
         m = re.match(r"[A-Za-z_][A-Za-z0-9_]*\+?=", joined)
-        return Word(joined, subs, bool(m) and parts[len(m.group()) :] == ["sub"])
+        return Word(joined, subs, bool(m) and parts[len(m.group()) :] == ["sub"], bare)
 
     def dollar(self, text, subs, parts):
         s = self.s
@@ -227,16 +246,18 @@ class Reader:
             parts.append("lit")
             self.i = end + 1
         else:
-            m = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9#?$!@*-])?", s[self.i :])
+            m = NAMEVAR.match(s, self.i)
             text.append(m.group())
             parts.append("lit")
-            self.i += m.end()
+            self.i = m.end()
 
 
 # --------------------------------------------------------------------------------------------------------------------
 # Commands, pipelines and where each command's output goes.
 
-RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "time", "esac", "in"}
+OPENERS = {"{": "}", "for": "done", "select": "done", "while": "done", "until": "done", "if": "fi", "case": "esac"}
+CLOSERS = {"}", "done", "fi", "esac"}
+RESERVED = {"then", "else", "elif", "do", "!", "time"}  # before a command; the command is what follows
 
 
 class Simple:
@@ -245,8 +266,56 @@ class Simple:
 
 
 class Group:
-    def __init__(self, items):
-        self.items, self.redirs = items, []  # items: the list inside ( ... )
+    def __init__(self, items, head=()):
+        self.items, self.redirs = items, []  # items: the pipelines inside ( ), { }, a loop, an if or a case
+        self.head = list(head)  # words read but not run: a for loop's list
+
+
+def is_word(t, *texts):
+    return isinstance(t, Word) and t.text in texts
+
+
+def at_start(tokens, j):
+    """True when tokens[j] stands where a command starts."""
+    if j == 0:
+        return True
+    p = tokens[j - 1]
+    if isinstance(p, Op):
+        return True
+    if isinstance(p, Word) and (p.text in RESERVED or p.text == "{"):
+        return True
+    return j >= 2 and is_word(tokens[j - 2], "function")  # function NAME {
+
+
+def block_end(tokens, i):
+    depth = 0
+    for j in range(i, len(tokens)):
+        t = tokens[j]
+        if isinstance(t, Word) and at_start(tokens, j):
+            if t.text in OPENERS:
+                depth += 1
+            elif t.text in CLOSERS:
+                depth -= 1
+                if depth == 0:
+                    return j
+    raise ValueError("unclosed " + tokens[i].text)
+
+
+def compound(tokens, i):
+    """The Group for the compound command starting at tokens[i], and the index after it."""
+    end = block_end(tokens, i)
+    kw, inner = tokens[i].text, tokens[i + 1 : end]
+    if kw == "case":
+        items = []
+        case_bodies(tokens[i : end + 1], 0, items)
+        return Group(items), end + 1
+    if kw in ("for", "select"):
+        d = next((j for j, t in enumerate(inner) if is_word(t, "do") and at_start(inner, j)), None)
+        if d is None:
+            raise ValueError(kw + " without do")
+        head = [t for t in inner[:d] if isinstance(t, Word)]
+        return Group(commands(inner[d + 1 :]), head), end + 1
+    return Group(commands(inner)), end + 1
 
 
 def commands(tokens):
@@ -268,13 +337,14 @@ def commands(tokens):
 
     while i < len(tokens):
         t = tokens[i]
+        fresh = cur is None or isinstance(cur, Simple) and not cur.words and not cur.redirs
         if isinstance(t, Op):
             if t.op in ("|", "|&"):
                 close_cmd()
             elif t.op == "(" and i + 1 < len(tokens) and isinstance(tokens[i + 1], Op) and tokens[i + 1].op == ")":
                 if not (isinstance(cur, Simple) and len(cur.words) == 1 and not cur.redirs):
                     raise ValueError("() after more than a name")
-                cur = None  # name() { body }: the body's commands are read as they come
+                cur = None  # NAME() { body }: the body's commands are read as they come
                 i += 2
                 continue
             elif t.op == "(":
@@ -297,29 +367,29 @@ def commands(tokens):
             if cur is None:
                 cur = Simple()
             cur.redirs.append(t)
+        elif isinstance(cur, Group):
+            raise ValueError("a word after a group")
+        elif fresh and t.text in RESERVED:
+            if t.text == "time" and i + 1 < len(tokens) and is_word(tokens[i + 1], "-p"):
+                i += 1
+        elif fresh and t.text == "function":
+            i += 2  # function NAME, then maybe ( ), then the body
+            if i + 1 < len(tokens) and isinstance(tokens[i], Op) and tokens[i].op == "(":
+                i += 2
+            continue
+        elif fresh and t.text in OPENERS:
+            close_cmd()
+            cur, i = compound(tokens, i)
+            continue
+        elif fresh and t.text in CLOSERS:
+            raise ValueError("unmatched " + t.text)
         else:
             if cur is None:
                 cur = Simple()
-            if isinstance(cur, Simple) and not cur.words and t.text in RESERVED:
-                pass  # a keyword before a command: the command is what follows
-            elif isinstance(cur, Simple) and not cur.words and t.text == "case":
-                i = case_bodies(tokens, i, pipelines)
-                continue
-            elif isinstance(cur, Simple) and not cur.words and t.text in ("for", "select"):
-                while i < len(tokens) and not (isinstance(tokens[i], Op) and tokens[i].op in (";", "\n")):
-                    i += 1  # `for x in a b c`: words, not a command
-                continue
-            elif isinstance(cur, Group):
-                raise ValueError("a word after )")
-            else:
-                cur.words.append(t)
+            cur.words.append(t)
         i += 1
     close_pipe()
     return pipelines
-
-
-def is_word(t, *texts):
-    return isinstance(t, Word) and t.text in texts
 
 
 def case_bodies(tokens, i, pipelines):
@@ -354,20 +424,35 @@ def case_bodies(tokens, i, pipelines):
     raise ValueError("unclosed case")
 
 
-def out_sink(redirs, sink):
-    """Where standard output goes after the command's own redirections, given where it would go without them."""
+def redirect_sink(redirs, fd, sink, out=None):
+    """Where file descriptor fd ("1" or "2") goes after the command's own redirections, given where it would go
+    without them; out is where stdout goes, for 2>&1."""
     for r in redirs:
-        if r.fd != "1" or r.op[0] == "<":
+        if r.op[0] == "<":
+            continue
+        if r.op in ("&>", "&>>"):
+            sink = "tty" if isinstance(r.target, Word) and r.target.text in TTYS else "file"
+            continue
+        if r.fd != fd:
             continue
         if r.op == ">&":
-            if r.target == "2":
-                sink = "tty"  # stderr is shown in the session too
-            elif r.target == "-":
+            if r.target == "-":
                 sink = "file"
+            elif r.target == "1":
+                sink = out or sink
+            elif r.target == "2":
+                sink = "tty"  # stderr is shown in the session too
             continue
         target = r.target.text if isinstance(r.target, Word) else str(r.target)
-        sink = "tty" if target in ("/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2") else "file"
+        sink = "tty" if target in TTYS else "file"
     return sink
+
+
+TTYS = ("/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2")
+
+
+def out_sink(redirs, sink):
+    return redirect_sink(redirs, "1", sink)
 
 
 def base(w):
@@ -494,6 +579,17 @@ def wide_projection(fields):
 
 
 def gcloud_reason(argv):
+    """(reason, on stderr) for a gcloud command, or (None, False)."""
+    reason = gcloud_out(argv)
+    if reason:
+        return reason, False
+    path = [w for w in argv[1:4] if not w.startswith("-")]
+    if "--log-http" in argv and set(path) & {"run", "functions", "app", "apphosting", "firebase", "secrets"}:
+        return "--log-http prints every HTTP response in full, env and secret values included", True
+    return None, False
+
+
+def gcloud_out(argv):
     path, j = [], 1
     while j < len(argv) and len(path) < 6:
         w = argv[j]
@@ -506,6 +602,8 @@ def gcloud_reason(argv):
         path = path[1:]
     if path[:3] == ["secrets", "versions", "access"]:
         return "`gcloud secrets versions access` prints a secret value"
+    if path[:2] in (["auth", "print-access-token"], ["auth", "print-identity-token"]):
+        return "`gcloud %s` prints a live token" % " ".join(path[:2])
     if not path or path[0] not in ("run", "functions", "app", "apphosting", "firebase"):
         return None
     verb = next((w for w in path[1:] if w in ("describe", "list", "export")), None)
@@ -518,8 +616,10 @@ def gcloud_reason(argv):
         return what + " flattened on env shows env values"
     if fmt is None:
         return None if verb == "list" else what + " prints the resource, env values included"
-    m = re.match(r"\s*([a-z-]*)\s*(?:\((.*)\))?", fmt, re.S)
+    m = re.match(r"\s*([a-z-]*)\s*(?:\[[^\]]*\])?\s*(?:\((.*)\))?", fmt, re.S)  # name[attributes](fields)
     name, fields = m.group(1).lower(), m.group(2)
+    if name == "none":
+        return None
     if fields is not None:
         return what + " --format=%s shows env values" % fmt if wide_projection(fields) else None
     if name in DUMP_FORMATS or not name:
@@ -553,11 +653,16 @@ def url_reason(u):
 
 
 def http_reason(argv):
-    """(reason, writes_a_file) for curl, wget, http and xh."""
+    """(reason, writes_a_file, on stderr) for curl, wget, http and xh."""
     b = base(argv[0])
+    verbose = {"-v", "--verbose", "--trace", "--trace-ascii"} & set(argv[1:]) or any(
+        re.fullmatch(r"-[a-zA-Z]*v[a-zA-Z]*", w) for w in argv[1:]
+    )
+    if b == "curl" and verbose and any(re.search(r"authorization:|bearer ", w, re.I) for w in argv[1:]):
+        return "curl -v prints the request's Authorization header", False, True
     reasons = [r for r in (url_reason(w) for w in argv[1:]) if r]
     if not reasons:
-        return None, False
+        return None, False, False
     to_file = b == "wget"  # wget saves to a file unless told -O -
     for j, w in enumerate(argv[1:], 1):
         nxt = argv[j + 1] if j + 1 < len(argv) else ""
@@ -582,8 +687,8 @@ def http_reason(argv):
         elif w in ("-o", "--output", "-d", "--download"):
             to_file = True
         if val is not None:
-            to_file = val not in ("-", "/dev/stdout", "/dev/stderr")
-    return reasons[0], to_file
+            to_file = val not in ("-",) + TTYS
+    return reasons[0], to_file, False
 
 
 def doppler_reason(argv):
@@ -596,6 +701,10 @@ def doppler_reason(argv):
             continue
         path.append(w)
         j += 1
+    if path[:3] == ["configure", "get", "token"]:
+        return "`doppler configure get token` prints the CLI's token"
+    if path[:3] == ["configs", "tokens", "create"] and "--plain" in argv:
+        return "`doppler configs tokens create --plain` prints a new service token"
     if not path or path[0] not in ("secrets", "secret"):
         return None
     if "--only-names" in argv:
@@ -609,14 +718,25 @@ def doppler_reason(argv):
     return None
 
 
+def firebase_reason(argv):
+    for w in argv[1:]:
+        if re.fullmatch(r"(apphosting|functions):secrets:(access|get)|functions:config:get", w):
+            return "`firebase %s` prints secret values" % w
+    return None
+
+
 def shell_reason(argv):
     b = base(argv[0])
     if b == "printenv":
         return "`printenv` prints environment values"
     if b == "export" and all(w in ("-p",) for w in argv[1:]):
         return "`export` with no names prints the environment"
-    if b in ("declare", "typeset") and argv[1:] and all(re.fullmatch(r"-[a-zA-Z]*[px][a-zA-Z]*", w) for w in argv[1:]):
-        return "`%s %s` prints variables and their values" % (b, " ".join(argv[1:]))
+    if b in ("declare", "typeset") and any(re.fullmatch(r"-[a-zA-Z]*p[a-zA-Z]*", w) for w in argv[1:]):
+        return "`%s -p` prints variables and their values" % b
+    if b in ("declare", "typeset") and argv[1:] and all(re.fullmatch(r"-[a-zA-Z]*x[a-zA-Z]*", w) for w in argv[1:]):
+        return "`%s %s` prints exported variables and their values" % (b, " ".join(argv[1:]))
+    if b == "ps" and any(not w.startswith("-") and re.fullmatch(r"[a-zA-Z]*e[a-zA-Z]*", w) for w in argv[1:]):
+        return "`ps e` prints each process's environment"
     if b in ("declare", "typeset") and not argv[1:]:
         return "`%s` with no names prints every variable" % b
     if b == "set" and len(argv) == 1:
@@ -627,80 +747,175 @@ def shell_reason(argv):
 
 
 REDUCERS = {"wc", "sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "md5sum", "b2sum", "cksum"}
+# Commands that show what they are given: a captured dump named in one of these is printed. Other commands (curl -H
+# "Authorization: Bearer $t", [ -n "$J" ]) use a captured value without showing it.
+PRINTERS = {"echo", "printf", "cat", "tee", "jq", "yq", "python", "python3", "node", "bun", "deno", "ruby", "perl"}
+PRINTERS |= {"sed", "awk", "gawk", "grep", "egrep", "head", "tail", "cut", "tr", "sort", "uniq", "column", "fold"}
+PRINTERS |= {"xxd", "od", "hexdump", "base64", "strings", "less", "more", "fmt", "paste", "nl", "rev", "printenv"}
+PRINTERS |= {"diff", "sdiff", "comm", "join", "cmp", "dd"}
 
 
 def is_helper(cmd):
     """True when cmd reads its input and prints names, a count or a digest only, never the input itself."""
     if not isinstance(cmd, Simple):
         return False
-    argv, inner, _ = core([w.text for w in cmd.words])
-    if not argv or inner is not None:
+    a = [w.text for w in cmd.words]
+    while a and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", a[0]):
+        a.pop(0)
+    if a and base(a[0]) == "timeout":  # timeout [options] DURATION COMMAND
+        a.pop(0)
+        while a and a[0].startswith("-"):
+            a.pop(0)
+        a = a[1:]
+    if not a:
         return False
-    b = base(argv[0])
-    if b == HELPER or argv[:3] in (["python3", "-m", "fleet.env_names"], ["python", "-m", "fleet.env_names"]):
+    b = base(a[0])
+    if b == HELPER or a[:3] in (["python3", "-m", "fleet.env_names"], ["python", "-m", "fleet.env_names"]):
         return True
     if b in REDUCERS:
         return True
-    opts = [w for w in argv[1:] if w.startswith("-") and not w.startswith("--")]
-    return b in ("grep", "egrep", "fgrep") and (
-        any(w in ("--quiet", "--silent", "--count") for w in argv[1:]) or any(set(o[1:]) & set("qc") for o in opts)
-    )
+    if b not in ("grep", "egrep", "fgrep"):
+        return False
+    for w in a[1:]:
+        if w in ("--quiet", "--silent", "--count"):
+            return True
+        if w.startswith("-") and not w.startswith("--"):
+            letters = re.split(r"[efmABCD]", w[1:], maxsplit=1)[0]  # letters after -e, -f, -m... are a value
+            if set(letters) & set("qc"):
+                return True
+    return False
 
 
-def check(script, sink, found, depth=0):
+class State:
+    def __init__(self):
+        self.found = []
+        self.dumps = {}  # variable name -> what was captured in it
+
+
+def check(script, sink, st, depth=0):
     if depth > 8:
         raise ValueError("nested too deep")
     for pipe in commands(Reader(script).tokens()):
-        check_pipeline(pipe, sink, found, depth)
+        check_pipeline(pipe, sink, st, depth)
 
 
-def check_pipeline(pipe, sink, found, depth):
-    for k, cmd in enumerate(pipe):
-        natural = sink if k == len(pipe) - 1 else ("helper" if is_helper(pipe[k + 1]) else "pipe")
-        out = out_sink(cmd.redirs, natural)
-        if isinstance(cmd, Group):
-            for inner in cmd.items:
-                check_pipeline(inner, out, found, depth)
+def check_pipeline(pipe, sink, st, depth):
+    """Data flows down a pipeline: a stage's output reaches the helper when the next stage is the helper, and
+    otherwise wherever the next stage's own output goes (jq, python, tee and grep pass what they read on)."""
+    sinks = [None] * len(pipe)
+    for k in range(len(pipe) - 1, -1, -1):
+        if k == len(pipe) - 1:
+            natural = sink
+        elif is_helper(pipe[k + 1]):
+            natural = "helper"
         else:
-            check_simple(cmd, out, found, depth)
+            natural = sinks[k + 1]
+        sinks[k] = out_sink(pipe[k].redirs, natural)
+    for cmd, out in zip(pipe, sinks, strict=True):
+        if isinstance(cmd, Group):
+            for w in cmd.head:
+                for _kind, script in w.subs:
+                    check(script, "tty", st, depth + 1)  # a for list is printed if the loop prints it
+            for inner in cmd.items:
+                check_pipeline(inner, out, st, depth)
+        else:
+            check_simple(cmd, out, st, depth)
 
 
-def check_simple(cmd, out, found, depth):
+def dumped(script, depth):
+    """What the script would print if its output reached the session, or None."""
+    scratch = State()
+    check(script, "tty", scratch, depth + 1)
+    return scratch.found[0].split(", and its output")[0] if scratch.found else None
+
+
+def refs(word, names):
+    return [n for n in names if re.search(r"\$\{?%s\b" % re.escape(n), word.bare)]
+
+
+def check_simple(cmd, out, st, depth):
+    helper = is_helper(cmd)
+    words = [w.text for w in cmd.words]
+    argv, inner, reason = core(words)
+    # A substitution in an argument or a redirection is printed only by a command that shows what it is given
+    # (echo "$(printenv X)", diff <(...) <(...)); curl -H "Authorization: Bearer $(gcloud auth print-access-token)"
+    # uses it. A wrapper's inner script (bash -c) is read below with the command's own output.
+    shows = inner is not None or not argv or base(argv[0]) in PRINTERS
+    arg_sink = "helper" if helper else (out if shows else "capture")
     for w in cmd.words:
         for kind, script in w.subs:
-            check(script, "capture" if kind == "cmd" and w.whole_sub else "pipe", found, depth + 1)
+            if kind == "cmd" and w.whole_sub:
+                what = dumped(script, depth)
+                check(script, "capture", st, depth + 1)
+                name = w.text.split("=", 1)[0].lstrip("+")
+                if what:
+                    st.dumps[name] = what
+                else:
+                    st.dumps.pop(name, None)
+            else:
+                check(script, arg_sink, st, depth + 1)
     for r in cmd.redirs:
         if isinstance(r.target, Word):
             for _kind, script in r.target.subs:
-                check(script, "pipe", found, depth + 1)
-    argv, inner, reason = core([w.text for w in cmd.words])
+                check(script, "helper" if helper and r.op == "<" else arg_sink, st, depth + 1)
+    err = redirect_sink(cmd.redirs, "2", "tty", out)
     if inner is not None:
-        check(inner, out, found, depth + 1)
+        check(inner, out, st, depth + 1)
         return
+    if argv and not helper and base(argv[0]) in PRINTERS:
+        used = [
+            n
+            for w in cmd.words + [r.target for r in cmd.redirs if isinstance(r.target, Word)]
+            for n in refs(w, st.dumps)
+        ]
+        for n in dict.fromkeys(used):
+            if out not in SAFE_SINKS:
+                st.found.append("$%s holds the output of a dump (%s), and this reaches the session" % (n, st.dumps[n]))
+    for r in cmd.redirs:
+        if r.op in ("<", "<>") and isinstance(r.target, Word) and re.fullmatch(r"/proc/[^/]+/environ", r.target.text):
+            reason = reason or "a process's environ file holds its environment values"
     if reason is None and argv and not {"--help", "-h", "help"} & set(argv[1:]):
         b = base(argv[0])
         if b == "gcloud":
-            reason = gcloud_reason(argv)
+            reason, on_err = gcloud_reason(argv)
+            if on_err:
+                out = err
         elif b in ("curl", "wget", "http", "https", "xh"):
-            reason, to_file = http_reason(argv)
-            if to_file and out not in ("helper",):
+            reason, to_file, on_err = http_reason(argv)
+            if on_err:
+                out = err
+            elif to_file:
                 out = "file"
         elif b == "doppler":
             reason = doppler_reason(argv)
+        elif b == "firebase":
+            reason = firebase_reason(argv)
         else:
             reason = shell_reason(argv)
     if reason and out not in SAFE_SINKS:
-        where = {"tty": "the session", "pipe": "another program"}[out]
-        found.append("%s, and its output goes to %s" % (reason, where))
+        st.found.append("%s, and its output reaches the session" % reason)
+
+
+COARSE = re.compile(
+    r"\bprintenv\b|doppler\s+secrets|gcloud\s+(?:alpha\s+|beta\s+)?(?:run|functions|app)\s+\S+\s+describe|"
+    r"secrets\s+versions\s+access|/proc/\S*/environ|firebaseapphosting\.googleapis|run\.googleapis|secrets:access"
+)
 
 
 def refusals(command):
-    """Why the command would print env or secret values into the session: [] when it would not, or when it cannot be
-    read (said on stderr; a guard that cannot read a command never blocks it)."""
-    found = []
+    """Why the command would print env or secret values into the session, or [] when it would not. A command the
+    reader cannot follow is refused only when it mentions such a source (and not the helper); otherwise it passes,
+    said on stderr."""
+    st = State()
     try:
-        check(command, "tty", found)
+        check(command, "tty", st)
     except (ValueError, IndexError, RecursionError) as e:
+        m = COARSE.search(command)
+        if m and HELPER not in command:
+            return [
+                "the guard could not follow this command (%s) and it uses %r, which can print values; split it into "
+                "simpler commands" % (e, m.group())
+            ]
         print("fleet-lane-guard: command not read (%s); passed" % e, file=sys.stderr)
         return []
-    return list(dict.fromkeys(found))
+    return list(dict.fromkeys(st.found))
