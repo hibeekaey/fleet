@@ -1,9 +1,13 @@
-"""fleet-lane-guard: a Claude Code PreToolUse hook that keeps a lane from opening a dialog nobody will answer.
+"""fleet-lane-guard: a Claude Code PreToolUse hook that keeps a lane from opening a dialog nobody will answer and from
+printing environment or secret values into its session.
 
-Claude Code runs it before AskUserQuestion and EnterPlanMode with the hook event as JSON on stdin. A lane
-(a session whose folder is under lanes.home) runs unattended in tmux, so such a dialog would stall it until someone
-attaches. For a lane the hook refuses the tool (exit 2) and tells the session to ask the coordinator with
-`fleet-ledger ask` instead. Any other session, and any input or config it cannot read, passes (exit 0).
+Claude Code runs it before AskUserQuestion, EnterPlanMode, Bash and Monitor with the hook event as JSON on stdin, for
+the lane's own calls and its subagents' alike. A lane (a session whose folder is under lanes.home) runs unattended in
+tmux, so a dialog would stall it until someone attaches: the hook refuses the tool (exit 2) and tells the session to ask
+the coordinator with `fleet-ledger ask` instead. A shell command that would print env or secret values (a Cloud Run or
+App Hosting resource dump, doppler secrets, printenv; see env_guard) is refused unless its output goes straight into
+`fleet-env-names`, which prints names only, or into a file or variable. Any other session, and any input or config it
+cannot read, passes (exit 0).
 
 --home DIR overrides lanes.home from the fleet config."""
 
@@ -13,12 +17,23 @@ import os
 import sys
 
 TOOLS = ("AskUserQuestion", "EnterPlanMode")  # ExitPlanMode passes: a lane already in plan mode must get out
+SHELL_TOOLS = ("Bash", "Monitor")  # their command's output lands in the session
 
 REFUSAL = (
     "Blocked: {tool} opens a dialog, and lane {slug} runs unattended in tmux, so nobody would answer it. "
     'Ask the coordinator instead: `fleet-ledger ask {slug} "<question, options and your recommendation>" '
     '--item "<item title>"` (drop --item if it blocks nothing). Then carry on with any other eligible work; '
     "the answer is typed into this session. Never use plan mode in a lane: plan in text, then act."
+)
+
+PRINT_REFUSAL = (
+    "Blocked: this command would print environment or secret values into lane {slug}'s session, which is kept as a "
+    "transcript:\n{why}\nA filter does not make a dump safe (one dropped config.env and printed "
+    "config.effectiveEnv; another matched a secret's name). Instead: pipe the dump straight into `fleet-env-names` "
+    "for the names only; ask gcloud for the fields you need with --format='value(status.url,...)' naming no env, "
+    "spec or template field; check a value by `| sha256sum`, `| wc -c` or `| grep -q`; or keep it out of the "
+    'output (`X="$(doppler secrets get NAME --plain)"` used by a script, `> file` in the lane folder, `>/dev/null` '
+    "for doppler secrets set)."
 )
 
 
@@ -50,13 +65,25 @@ def main(argv=None):
             home = config.load()["lanes"]["home"]
         slug = lane_of(str(event.get("cwd") or ""), home)
         tool = str(event.get("tool_name") or "")
+        why = []
+        if slug and tool in SHELL_TOOLS:
+            command = (event.get("tool_input") or {}).get("command")
+            if isinstance(command, str):
+                from .env_guard import refusals
+
+                why = refusals(command)
     except (Exception, SystemExit) as e:  # a broken guard must never block a session
         print("fleet-lane-guard: %r" % (e,), file=sys.stderr)
         return 0
-    if not slug or tool not in TOOLS:
+    if not slug:
         return 0
-    print(REFUSAL.format(tool=tool, slug=slug), file=sys.stderr)
-    return 2
+    if tool in TOOLS:
+        print(REFUSAL.format(tool=tool, slug=slug), file=sys.stderr)
+        return 2
+    if why:
+        print(PRINT_REFUSAL.format(slug=slug, why="\n".join("- " + w for w in why)), file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":

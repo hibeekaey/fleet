@@ -80,7 +80,7 @@ def test_hook_setup_adds_and_removes_the_guard_without_touching_the_coordinator_
     s = json.loads(p.read_text())
     assert s["hooks"]["PreToolUse"] == [
         {
-            "matcher": "AskUserQuestion|EnterPlanMode",
+            "matcher": "AskUserQuestion|EnterPlanMode|Bash|Monitor",
             "hooks": [{"type": "command", "command": "/b/fleet-lane-guard --home /l", "timeout": 10}],
         }
     ]
@@ -88,6 +88,11 @@ def test_hook_setup_adds_and_removes_the_guard_without_touching_the_coordinator_
     assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--add") == "unchanged"
     assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--remove") == "changed"
     assert json.loads(p.read_text()) == coord_only
+    old = dict(coord_only, hooks=dict(coord_only["hooks"], PreToolUse=[dict(s["hooks"]["PreToolUse"][0])]))
+    old["hooks"]["PreToolUse"][0]["matcher"] = "AskUserQuestion|EnterPlanMode"  # installed before shell commands
+    p.write_text(json.dumps(old))
+    assert go("--hook", "guard", "--command", "/b/fleet-lane-guard --home /l", "--add") == "changed"
+    assert json.loads(p.read_text())["hooks"]["PreToolUse"] == s["hooks"]["PreToolUse"], "a reinstall widens it"
 
 
 def test_prompt_text_finds_dialogs_at_the_bottom_only():
