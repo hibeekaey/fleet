@@ -44,6 +44,7 @@ DEFAULTS = {
         "path": [],
         "tools": [],
         "models": {},  # [lanes.models]: role -> {model, effort}; checked by lane_models below
+        "overrides": {},  # [lanes.overrides.<slug>]: that lane's own command and/or prompt; checked by lane_overrides
         # memory: each lane runs in its own systemd scope lane-<slug>.scope under fleet.slice (lane_watch.scoped)
         "memory_high": "5G",  # one lane is throttled above this
         "memory_max": "6G",  # and its largest process is killed above this
@@ -157,6 +158,7 @@ def load():
     if not L["path"] and os.path.isdir(os.path.expanduser(MISE_SHIMS)):
         L["path"] = [os.path.expanduser(MISE_SHIMS)]  # tools from mise reach lanes, whose shells never activate it
     L["models"] = lane_models(L["models"], p)
+    L["overrides"] = lane_overrides(L["overrides"], p)
     for k in MEMORY_KEYS:
         if not MEMORY.fullmatch(L[k]):
             raise ConfigError(
@@ -193,6 +195,31 @@ def value_error(key, v):
             % (key, v)
         )
     return ""
+
+
+OVERRIDE_KEYS = ("command", "prompt")
+
+
+def lane_overrides(overrides, p):
+    """Checks [lanes.overrides]: each key a lane slug, each value a table of command and/or prompt, each a non-empty
+    string. A lane with an override runs its own command (its model and effort still set as for any lane) and gets its
+    own start prompt, so one lane can run with fewer tools than the rest."""
+    out = {}
+    for slug, v in overrides.items():
+        e = role_error(slug)
+        if e:
+            raise ConfigError("%s: lanes.overrides %s" % (p, e.replace("role", "lane", 1)))
+        if not isinstance(v, dict) or not v:
+            raise ConfigError(
+                "%s: lanes.overrides.%s must be a table with command and/or prompt, not %r" % (p, slug, v)
+            )
+        for k, x in v.items():
+            if k not in OVERRIDE_KEYS:
+                raise ConfigError("%s: unknown key lanes.overrides.%s.%s (command, prompt)" % (p, slug, k))
+            if not isinstance(x, str) or not x.strip():
+                raise ConfigError("%s: lanes.overrides.%s.%s must be a non-empty quoted string" % (p, slug, k))
+        out[slug] = dict(v)
+    return out
 
 
 def lane_models(models, p):

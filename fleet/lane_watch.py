@@ -308,6 +308,7 @@ class Watcher:
         self.started_at, self.woke = time.time(), {}
         self.prefix = cfg["store"]["prefix"]
         self.models = L["models"]
+        self.overrides = L["overrides"]
         os.makedirs(self.home, exist_ok=True)
         self.seen_path = os.path.join(self.home, ".seen.json")
         self.tried_path = os.path.join(self.home, ".starts.json")
@@ -374,11 +375,15 @@ class Watcher:
         return int(v) if v.isdigit() else 0
 
     def prompt(self, lane, req):
-        return self.prompt_t.format(
-            lane_name=lane.get("name", lane["slug"]),
-            lane_slug=lane["slug"],
-            request_name=req.get("name", ""),
-            request_words=req.get("words", ""),
+        return (
+            self.overrides.get(lane.get("slug"), {})
+            .get("prompt", self.prompt_t)
+            .format(
+                lane_name=lane.get("name", lane["slug"]),
+                lane_slug=lane["slug"],
+                request_name=req.get("name", ""),
+                request_words=req.get("words", ""),
+            )
         )
 
     def settings(self, lane):
@@ -440,13 +445,18 @@ class Watcher:
             req = self.st.read("requests/%s.json" % lane["request"])[0]
         except NotFound:
             req = {}
-        if self.is_claude:
+        own = self.overrides.get(slug, {}).get("command", self.cmd)
+        try:
+            is_claude = os.path.basename(shlex.split(own)[0]) == "claude"
+        except (ValueError, IndexError):
+            is_claude = False
+        if is_claude:
             self.trust(wd)
         marker = os.path.join(wd, ".started")
         resume = os.path.exists(marker)
         model, effort = self.settings(lane)
-        base = lane_command(self.cmd, model, effort)
-        cmd = base + (" --continue" if resume and self.is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
+        base = lane_command(own, model, effort)
+        cmd = base + (" --continue" if resume and is_claude else "") + " " + shlex.quote(self.prompt(lane, req))
         env = ["-e", "PATH=" + self.path]
         if self.scopes:
             if not self.alive(n):
@@ -466,14 +476,16 @@ class Watcher:
         else:
             time.sleep(START_CHECK_S)
             if not self.alive(n):
-                self.start_failed(slug, n, "the lane command exited at once" + self.fresh_next(slug, resume))
+                self.start_failed(
+                    slug, n, "the lane command exited at once" + self.fresh_next(slug, resume and is_claude)
+                )
                 return
             with open(marker, "w") as f:
                 f.write(now())
             print(now(), "started", n, flush=True)
         # Not a success yet: a session that dies before the next pass sees it alive is a failed start (_stage).
         self.start_fails[slug] = dict(
-            self.fail_entry(slug), pending=True, resumed=bool(r.returncode == 0 and resume and self.is_claude)
+            self.fail_entry(slug), pending=True, resumed=bool(r.returncode == 0 and resume and is_claude)
         )
         atomic_json(self.start_fails_path, self.start_fails)
         self.woke[slug] = time.time()
@@ -505,7 +517,7 @@ class Watcher:
         """After a resumed start died at once: with no conversation to continue (claude --continue then exits at once,
         every try; lane-dependabot, 22 Dec 2026, 652 failed starts), drop the marker so the next try starts fresh. A
         conversation that exists is kept, and the failure is only counted."""
-        if not (resumed and self.is_claude):
+        if not resumed:  # resumed only when the lane's own command is claude
             return ""
         wd = os.path.join(self.home, slug)
         if self.has_conversation(wd):

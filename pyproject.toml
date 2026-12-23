@@ -14,6 +14,7 @@ fleet-lane-guard = "fleet.lane_guard:main"
 fleet-env-names = "fleet.env_names:main"
 fleet-ledger-map = "fleet.ledger_map:main"
 fleet-store = "fleet.store_cli:main"
+fleet-lane-mcp = "fleet.lane_mcp:main"
 
 [dependency-groups]
 dev = [

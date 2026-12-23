@@ -103,6 +103,7 @@ See [using the projects together](https://github.com/hibeekaey/agentic-engineeri
 | `fleet-lane-watch` | Run one agent session per lane with work (lane machine) |
 | `fleet-ledger-map` | Serve the read-only lane map |
 | `fleet-store` | Read the store directly (`ls`, `cat`, `grep` by bucket path, e.g. `fleet-store ls ledger/messages`) with the package's own client; no rclone |
+| `fleet-lane-mcp` | An MCP server for one lane (`fleet-lane-mcp LANE`): read its items, set their status, ask the coordinators; fleet-ledger is run from an argument list, never a shell. For a lane started without a shell (see `[lanes.overrides]`) |
 | `fleet-coord-watch` | Print one line per lane event for a coordinator session |
 | `fleet-coord-hook` | Keep a coordinator session's watch running |
 | `fleet-lane-guard` | Refuse dialogs (AskUserQuestion, plan mode) in a lane session, and shell commands that would print env or secret values into it (lane machine) |
