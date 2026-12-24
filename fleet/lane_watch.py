@@ -17,6 +17,9 @@ lanes.command exactly as written. The values used are written on the lane as "la
 A lane idle lanes.idle_days -> session killed, state cleared; a delivered message counts as activity.
 A cleared lane (fleet-ledger set --state cleared, by hand or a coordinator) whose session still runs here -> the
 session is killed within a poll, after any Enter it owes, as the idle path does; the lane stays cleared.
+A cleared lane starts fresh: its .started marker is dropped when its session ends (cleared by hand or by the idle path)
+and on any pass that finds it cleared with no session, so a later place or set --state queued never resumes the old
+conversation (which may belong to another sign-in, or hold work that was finished); the lane's notes carry what is kept.
 A running lane with a todo or doing item and nothing new for lanes.stall_minutes (no pane activity, delivery, move to
 running or watcher start in that time) gets lanes.stall_message typed in (once per period) and a stalled message in the
 ledger for the coordinators. A lane whose open items are all blocked is waiting on someone else and gets neither.
@@ -570,6 +573,14 @@ class Watcher:
             del self.start_fails[slug]
             atomic_json(self.start_fails_path, self.start_fails)
 
+    def start_fresh(self, slug):
+        """A cleared lane's next start is fresh: its .started marker goes (the conversation itself is kept on disk)."""
+        try:
+            os.remove(os.path.join(self.home, slug, ".started"))
+        except FileNotFoundError:
+            return
+        print(now(), "lane-" + slug, "cleared: its next start is fresh", flush=True)
+
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""
         marker = os.path.join(self.home, slug, ".started")
@@ -713,7 +724,7 @@ class Watcher:
         """A cleared lane's live session is ended the way an idle one is: any Enter it owes is sent first (so a typed
         message is not left half delivered), then the session is killed; the lane stays cleared. The lane is read again
         just before the kill, so one placed or sent to since this pass read it keeps its session (one queued in the
-        moment between that read and the kill is started again, resuming, on a later pass). A lane moved to another
+        moment between that read and the kill is started again, fresh, on a later pass). A lane moved to another
         host meanwhile is left alone. An owed Enter that did not register leaves its message to be typed again at the
         lane's next start, rather than lost with the session."""
         if not self.still_cleared(name):
@@ -735,6 +746,7 @@ class Watcher:
             return
         update(self.st, name, lambda c: dict(c, session="") if c.get("state") == "cleared" else c)
         self.forget_prompt(slug)
+        self.start_fresh(slug)
         print(now(), "ended", n, "(lane cleared)", flush=True)
 
     def deliver(self, slug):
@@ -980,6 +992,8 @@ class Watcher:
                     self.start_ok(slug)
             elif live:
                 self.start_ok(slug)
+            if s == "cleared" and not live:
+                self.start_fresh(slug)
             if s in ("queued", "running") and not live:
                 if time.time() - self.tried.get(slug, 0) > START_RETRY_S:
                     self.tried[slug] = time.time()
@@ -1041,6 +1055,7 @@ class Watcher:
                     update(self.st, name, lambda c: dict(c, state="cleared", session=""))
                     self.forget_prompt(slug)
                     print(now(), "cleared", n, flush=True)
+                    self.start_fresh(slug)
             elif live and s == "cleared":
                 self.end(slug, n, name)
             elif s == "cleared" and lane.get("session"):  # ended, but the write that recorded it failed

@@ -1,6 +1,7 @@
 """A cleared lane's session ends on its own; a place that brings no new items does not wake a finished lane."""
 
 import subprocess
+import time
 from types import SimpleNamespace
 
 from conftest import run
@@ -277,3 +278,64 @@ def test_lane_moved_away_gets_no_owed_enter(env):
     w.tm = scripted(calls)
     w.end("a", "lane-a", "lanes/a.json")
     assert not any(c[0] in ("send-keys", "kill-session") for c in calls)
+
+
+def marker_of(env):
+    import os
+
+    return os.path.join(env["_tmp"], "lanes", "a", ".started")
+
+
+def args_claude(env):
+    """A stand-in for claude that writes the arguments of each start to a file and runs."""
+    import os
+
+    d = os.path.join(env["_tmp"], "argsbin")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "claude")
+    with open(p, "w") as f:
+        f.write('#!/bin/sh\necho "$@" >> %s\nexec sleep 600\n' % os.path.join(env["_tmp"], "claude-args"))
+    os.chmod(p, 0o755)
+    return p, os.path.join(env["_tmp"], "claude-args")
+
+
+def test_cleared_lane_drops_its_marker_so_the_next_start_is_fresh(env):
+    import os
+
+    cmd, log = args_claude(env)
+    e = dict(env, FLEET_LANE_CMD=cmd)
+    placed(e)
+    assert run(e, "lane_watch", "--once").returncode == 0 and "lane-a" in sessions(e)
+    assert os.path.exists(marker_of(e)), "a lane that ran resumes while it is not cleared"
+    run(e, "ledger", "set", "a", "--state", "cleared")
+    r = run(e, "lane_watch", "--once")
+    assert r.returncode == 0 and "lane-a" not in sessions(e)
+    assert not os.path.exists(marker_of(e)) and "its next start is fresh" in r.stdout, r.stdout
+    run(e, "ledger", "set", "a", "--state", "queued")
+    time.sleep(3.2)  # FLEET_LANE_RETRY_S
+    assert run(e, "lane_watch", "--once").returncode == 0 and "lane-a" in sessions(e)
+    with open(log) as f:
+        starts = f.read().splitlines()
+    assert len(starts) == 2 and not any("--continue" in a for a in starts), starts
+
+
+def test_lane_cleared_with_no_session_loses_its_marker_on_the_next_pass(env):
+    import os
+
+    placed(env)
+    os.makedirs(os.path.dirname(marker_of(env)), exist_ok=True)
+    with open(marker_of(env), "w") as f:
+        f.write("2026-12-23T11:23:58Z")
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    assert run(env, "lane_watch", "--once").returncode == 0
+    assert sessions(env) == [] and not os.path.exists(marker_of(env))
+
+
+def test_a_lane_that_is_not_cleared_keeps_its_marker(env):
+    import os
+
+    placed(env)
+    assert run(env, "lane_watch", "--once").returncode == 0
+    run(env, "ledger", "item", "a", "x", "--status", "done")
+    assert run(env, "lane_watch", "--once").returncode == 0
+    assert lane(env, "a")["state"] in ("idle", "running") and os.path.exists(marker_of(env))
