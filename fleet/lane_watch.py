@@ -311,7 +311,7 @@ class Watcher:
         self.path = config.lane_path(cfg)  # lanes.path first: tools a lane shell would not find on its own
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
-        self.marker_errors = set()  # lanes whose .started marker could not be read or changed, told once each
+        self.marker_errors = set()  # (lane, remove|write) whose .started marker failed, told once until it works again
         self.prefix = cfg["store"]["prefix"]
         self.models = L["models"]
         self.overrides = L["overrides"]
@@ -576,8 +576,8 @@ class Watcher:
     def marker_error(self, slug, what, e):
         """A marker that cannot be read or changed (a folder not writable, a .started that is a directory) is told once
         per lane and never fails the pass: one odd lane folder must not stop the watcher for every lane."""
-        if slug not in self.marker_errors:
-            self.marker_errors.add(slug)
+        if (slug, what) not in self.marker_errors:
+            self.marker_errors.add((slug, what))
             print(
                 now(), "lane-" + slug, "could not", what, "its .started marker:", repr(e), file=sys.stderr, flush=True
             )
@@ -591,7 +591,7 @@ class Watcher:
         except OSError as e:
             self.marker_error(slug, "remove", e)
             return None
-        self.marker_errors.discard(slug)
+        self.marker_errors.discard((slug, "remove"))
         return True
 
     def start_fresh(self, slug):
@@ -609,6 +609,8 @@ class Watcher:
                     f.write(now())
         except OSError as e:
             self.marker_error(slug, "write", e)
+            return
+        self.marker_errors.discard((slug, "write"))
 
     def stall(self, slug, n, act):
         """A running lane with a todo or doing item and no session activity for stall_minutes gets one status check per period
