@@ -371,7 +371,9 @@ class Watcher:
             subprocess.run(["systemctl", "--user", "stop", n + ".scope"], capture_output=True, timeout=60)
 
     def tm(self, *a, check=False):
-        return subprocess.run(["tmux", *self.sock, *a], capture_output=True, text=True, check=check)
+        # tmux gives a new session's command this client's PATH, whatever -e PATH says
+        env = dict(os.environ, PATH=self.path)
+        return subprocess.run(["tmux", *self.sock, *a], capture_output=True, text=True, check=check, env=env)
 
     def alive(self, n):
         return self.tm("has-session", "-t", "=" + n).returncode == 0

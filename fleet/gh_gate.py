@@ -6,10 +6,12 @@ every workflow is finished and passed (a queued workflow has no checks to show y
 merge is then pinned to that commit. Anything it cannot read refuses the merge. A merge through `gh api` is refused.
 Every other command is handed to the real gh unchanged.
 
-Not covered: another client than gh, and a merge mutation read from a file."""
+Not covered: another client than gh, a merge mutation read from a file, and an interactive shell (bash -i) whose profile
+puts another gh first."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -46,7 +48,8 @@ def parse(argv):
             if name in VALUE_LONG and not eq:
                 value = argv[i] if i < len(argv) else ""
                 i += 1
-            flags[name] = value if name in VALUE_LONG or eq else "true"
+            if name in VALUE_LONG or value.lower() not in ("false", "f", "0"):
+                flags[name] = value
         elif a.startswith("-") and len(a) > 1:
             for n, c in enumerate(a[1:], 2):
                 if c in VALUE_SHORT:
@@ -63,16 +66,13 @@ def parse(argv):
 
 
 def api_merge(argv):
-    """True when a `gh api` command line would merge a pull request."""
+    """True when a `gh api` command line would merge a pull request or a branch."""
     text = " ".join(argv)
     if "mergePullRequest" in text or "enablePullRequestAutoMerge" in text:
         return True
-    put = any(
-        a.upper() in ("-XPUT", "-X=PUT", "--METHOD=PUT")
-        or (a in ("-X", "--method") and argv[n + 1 : n + 2] and argv[n + 1].upper() == "PUT")
-        for n, a in enumerate(argv)
-    )
-    return put and any("/pulls/" in a and a.split("?")[0].rstrip("/").endswith("/merge") for a in argv)
+    paths = [a.split("?")[0].rstrip("/") for a in argv]
+    put = re.search(r"(?:^|\s)(?:-[a-z]*X|--method)[\s=]*PUT(?:\s|$)", text, re.I)
+    return any(p.endswith("/merges") or (put and "/pulls/" in p and p.endswith("/merge")) for p in paths)
 
 
 def ask(gh, *args, ok=(0,)):
@@ -98,10 +98,12 @@ def not_passed(gh, repo, number, head):
     latest = {}
     for run in (r for page in pages for r in page["workflow_runs"]):
         key = (run["workflow_id"], run["event"])
-        if key not in latest or run["id"] > latest[key]["id"]:
-            latest[key] = run
+        # a run that skipped every job says nothing about the commit, so it never replaces one that ran
+        rank = (run["conclusion"] != "skipped", run["id"])
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (rank, run)
     bad = []
-    for run in latest.values():
+    for _, run in latest.values():
         state = run["conclusion"] if run["status"] == "completed" else run["status"]
         if state not in PASSED:
             bad.append("workflow %s: %s" % (run["name"], state))
@@ -110,7 +112,7 @@ def not_passed(gh, repo, number, head):
         checks = read(gh, "pr", "checks", str(number), "--repo", repo, "--json", "name,bucket", ok=(0, 1, 8))
         bad += ["check %s: %s" % (c["name"], c["bucket"]) for c in checks if c["bucket"] not in ("pass", "skipping")]
     elif not latest and read(gh, "api", "repos/%s/actions/workflows" % repo)["total_count"]:
-        bad.append("no check has started on this commit")
+        bad.append("no check has started on this commit; if none ever will, the coordinator merges it")
     return bad
 
 
@@ -130,7 +132,10 @@ def gate(gh, argv):
     bad = not_passed(gh, repo, pr["number"], head)
     if bad:
         raise Refuse("on %s#%s at %s:\n  %s" % (repo, pr["number"], head[:12], "\n  ".join(bad)))
-    return argv if want else [*argv, "--match-head-commit", head]
+    if want:
+        return argv
+    at = argv.index("merge", argv.index("pr")) + 1
+    return [*argv[:at], "--match-head-commit", head, *argv[at:]]
 
 
 def main():
