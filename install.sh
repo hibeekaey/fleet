@@ -499,6 +499,13 @@ if has_role lanes || [ -f "$CLAUDE_SETTINGS" ]; then
   esac
 fi
 
+# ---- gh in a lane merges only a pull request whose checks all passed (lanes role) ----
+LANE_BIN=$HOME/.local/share/fleet/lane-bin
+if has_role lanes; then
+  if [ "$(readlink "$LANE_BIN/gh" 2>/dev/null)" = "$BIN/fleet-gh" ]; then ok "lane gh in $LANE_BIN"
+  else mkdir -p "$LANE_BIN"; ln -sfn "$BIN/fleet-gh" "$LANE_BIN/gh"; did "lane gh linked in $LANE_BIN (a running lane gets it at its next start)"; fi
+elif [ -L "$LANE_BIN/gh" ]; then rm -f "$LANE_BIN/gh"; did "lane gh removed from $LANE_BIN (role not in install.roles)"; fi
+
 # ---- the lane agent command (lanes role) ----
 if has_role lanes; then
   if [ "$C_LANE_CMD0" = claude ] && ! command -v claude >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/claude" ]; then

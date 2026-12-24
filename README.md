@@ -107,6 +107,7 @@ See [using the projects together](https://github.com/hibeekaey/agentic-engineeri
 | `fleet-coord-watch` | Print one line per lane event for a coordinator session |
 | `fleet-coord-hook` | Keep a coordinator session's watch running |
 | `fleet-lane-guard` | Refuse dialogs (AskUserQuestion, plan mode) in a lane session, and shell commands that would print env or secret values into it (lane machine) |
+| `fleet-gh` | The `gh` a lane finds first: `gh pr merge` goes through only when every workflow run and check on the PR's head has finished and passed; everything else goes to the real gh (lane machine) |
 | `fleet-env-names` | Read a resource or environment dump on stdin and print the variable names only, never a value |
 
 ## License
