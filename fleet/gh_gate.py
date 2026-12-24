@@ -72,7 +72,10 @@ def api_merge(argv):
         return True
     paths = [a.split("?")[0].rstrip("/") for a in argv]
     put = re.search(r"(?:^|\s)(?:-[a-z]*X|--method)[\s=]*PUT(?:\s|$)", text, re.I)
-    return any(p.endswith("/merges") or (put and "/pulls/" in p and p.endswith("/merge")) for p in paths)
+    return any(
+        re.fullmatch(r"/?repos/[^/]+/[^/]+/merges", p) or (put and "/pulls/" in p and p.endswith("/merge"))
+        for p in paths
+    )
 
 
 def ask(gh, *args, ok=(0,)):
@@ -127,6 +130,8 @@ def gate(gh, argv):
     pr = read(gh, "pr", "view", *pos[2:3], *where, "--json", "number,headRefOid,url")
     repo, head = "/".join(pr["url"].split("/")[3:5]), pr["headRefOid"]
     want = flags.get("--match-head-commit")
+    if want == "":
+        raise Refuse("--match-head-commit is empty")
     if want and want != head:
         raise Refuse("its head is %s, not the %s you checked" % (head, want))
     bad = not_passed(gh, repo, pr["number"], head)

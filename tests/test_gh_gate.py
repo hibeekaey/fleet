@@ -89,6 +89,7 @@ def test_a_merge_is_refused(gh, state, why):
 
 def test_a_head_that_moved_and_a_merge_through_the_api_are_refused(gh):
     assert "its head is" in gh(OK, "gh pr merge 7 -R o/r --match-head-commit %s" % ("b" * 40)).stderr
+    assert "is empty" in gh(OK, 'gh pr merge 7 -R o/r --match-head-commit "$unset"').stderr
     for command in (
         "gh api -X PUT repos/o/r/pulls/7/merge",
         "gh api --method=put /repos/o/r/pulls/7/merge -f merge_method=squash",
@@ -101,7 +102,13 @@ def test_a_head_that_moved_and_a_merge_through_the_api_are_refused(gh):
 
 def test_everything_else_reaches_the_real_gh(gh):
     broken = dict(OK, runs=None)
-    for command in ("pr list", "pr merge --help", "api repos/o/r/pulls/7/merge", "pr comment 7 --body merge"):
+    for command in (
+        "pr list",
+        "pr merge --help",
+        "api repos/o/r/pulls/7/merge",
+        "api repos/o/r/contents/merges",
+        "pr comment 7 --body merge",
+    ):
         assert gh(broken, "gh " + command).stdout == "RAN %s\n" % command
     assert gh(dict(runs=[], checks=[], workflows=0), "gh pr merge 7").returncode == 0, "a repo with no workflows"
 
