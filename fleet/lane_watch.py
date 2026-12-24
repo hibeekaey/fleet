@@ -18,8 +18,10 @@ A lane idle lanes.idle_days -> session killed, state cleared; a delivered messag
 A cleared lane (fleet-ledger set --state cleared, by hand or a coordinator) whose session still runs here -> the
 session is killed within a poll, after any Enter it owes, as the idle path does; the lane stays cleared.
 A cleared lane starts fresh: its .started marker is dropped when its session ends (cleared by hand or by the idle path)
-and on any pass that finds it cleared with no session, so a later place or set --state queued never resumes the old
+and on any pass that finds it cleared with no session, so a later place or set --state queued does not resume the old
 conversation (which may belong to another sign-in, or hold work that was finished); the lane's notes carry what is kept.
+A lane with no session that is cleared and queued again before any pass sees it cleared keeps its marker and resumes.
+A marker that cannot be removed or written is told once per lane and does not fail the pass.
 A running lane with a todo or doing item and nothing new for lanes.stall_minutes (no pane activity, delivery, move to
 running or watcher start in that time) gets lanes.stall_message typed in (once per period) and a stalled message in the
 ledger for the coordinators. A lane whose open items are all blocked is waiting on someone else and gets neither.
@@ -309,6 +311,7 @@ class Watcher:
         self.path = config.lane_path(cfg)  # lanes.path first: tools a lane shell would not find on its own
         # the stall clock starts from the latest of: pane activity, a delivery, a move to running, this watcher's start
         self.started_at, self.woke = time.time(), {}
+        self.marker_errors = set()  # lanes whose .started marker could not be read or changed, told once each
         self.prefix = cfg["store"]["prefix"]
         self.models = L["models"]
         self.overrides = L["overrides"]
@@ -483,8 +486,7 @@ class Watcher:
                     slug, n, "the lane command exited at once" + self.fresh_next(slug, resume and is_claude)
                 )
                 return
-            with open(marker, "w") as f:
-                f.write(now())
+            self.mark_started(slug)
             print(now(), "started", n, flush=True)
         # Not a success yet: a session that dies before the next pass sees it alive is a failed start (_stage).
         self.start_fails[slug] = dict(
@@ -525,10 +527,8 @@ class Watcher:
         wd = os.path.join(self.home, slug)
         if self.has_conversation(wd):
             return " while resuming (its conversation is kept)"
-        try:
-            os.remove(os.path.join(wd, ".started"))
-        except FileNotFoundError:
-            pass
+        if self.drop_marker(slug) is None:
+            return " while resuming with no conversation to continue; its .started marker could not be removed"
         return " while resuming with no conversation to continue; the next start is fresh"
 
     def fail_entry(self, slug):
@@ -573,21 +573,42 @@ class Watcher:
             del self.start_fails[slug]
             atomic_json(self.start_fails_path, self.start_fails)
 
-    def start_fresh(self, slug):
-        """A cleared lane's next start is fresh: its .started marker goes (the conversation itself is kept on disk)."""
+    def marker_error(self, slug, what, e):
+        """A marker that cannot be read or changed (a folder not writable, a .started that is a directory) is told once
+        per lane and never fails the pass: one odd lane folder must not stop the watcher for every lane."""
+        if slug not in self.marker_errors:
+            self.marker_errors.add(slug)
+            print(
+                now(), "lane-" + slug, "could not", what, "its .started marker:", repr(e), file=sys.stderr, flush=True
+            )
+
+    def drop_marker(self, slug):
+        """Removes the lane's .started marker: True when removed, False when there was none, None when it could not."""
         try:
             os.remove(os.path.join(self.home, slug, ".started"))
         except FileNotFoundError:
-            return
-        print(now(), "lane-" + slug, "cleared: its next start is fresh", flush=True)
+            return False
+        except OSError as e:
+            self.marker_error(slug, "remove", e)
+            return None
+        self.marker_errors.discard(slug)
+        return True
+
+    def start_fresh(self, slug):
+        """A cleared lane's next start is fresh: its .started marker goes (the conversation itself is kept on disk)."""
+        if self.drop_marker(slug):
+            print(now(), "lane-" + slug, "cleared: its next start is fresh", flush=True)
 
     def mark_started(self, slug):
         """A lane whose session ran (started or adopted) resumes its conversation on its next start."""
         marker = os.path.join(self.home, slug, ".started")
-        if not os.path.exists(marker):
-            os.makedirs(os.path.dirname(marker), exist_ok=True)
-            with open(marker, "w") as f:
-                f.write(now())
+        try:
+            if not os.path.exists(marker):
+                os.makedirs(os.path.dirname(marker), exist_ok=True)
+                with open(marker, "w") as f:
+                    f.write(now())
+        except OSError as e:
+            self.marker_error(slug, "write", e)
 
     def stall(self, slug, n, act):
         """A running lane with a todo or doing item and no session activity for stall_minutes gets one status check per period

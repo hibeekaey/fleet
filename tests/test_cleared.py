@@ -339,3 +339,64 @@ def test_a_lane_that_is_not_cleared_keeps_its_marker(env):
     run(env, "ledger", "item", "a", "x", "--status", "done")
     assert run(env, "lane_watch", "--once").returncode == 0
     assert lane(env, "a")["state"] in ("idle", "running") and os.path.exists(marker_of(env))
+
+
+def with_marker(env):
+    import os
+
+    os.makedirs(os.path.dirname(marker_of(env)), exist_ok=True)
+    with open(marker_of(env), "w") as f:
+        f.write("2026-12-23T11:23:58Z")
+
+
+def test_idle_path_clear_drops_the_marker(env):
+    import os
+
+    placed(env)
+    assert run(env, "lane_watch", "--once").returncode == 0 and "lane-a" in sessions(env)
+    assert os.path.exists(marker_of(env))
+    w = watcher()
+    w.idle_s = -1
+    w.stage()
+    assert "lane-a" not in sessions(env) and lane(env, "a")["state"] == "cleared"
+    assert not os.path.exists(marker_of(env)), "the idle path clears the lane and its next start is fresh"
+
+
+def test_idle_or_queued_lane_with_no_session_keeps_its_marker(env):
+    import os
+
+    placed(env)
+    with_marker(env)
+    for state in ("idle", "queued", "running"):
+        run(env, "ledger", "set", "a", "--state", state)
+        w = watcher()
+        w.start = lambda lane: None  # no session: only the sweep is under test
+        w.stage()
+        assert os.path.exists(marker_of(env)), state
+
+
+def test_cleared_lane_held_by_another_host_keeps_its_marker(env):
+    import os
+
+    placed(env)
+    with_marker(env)
+    run(env, "ledger", "set", "a", "--state", "cleared", "--host", "elsewhere")
+    assert run(env, "lane_watch", "--once").returncode == 0
+    assert os.path.exists(marker_of(env)), "another machine's lane is not touched here"
+
+
+def test_a_marker_that_cannot_be_removed_does_not_fail_the_pass(env, capsys):
+    import os
+
+    placed(env)
+    run(env, "ledger", "place", "b", "--name", "B", "--request", "r", "--item", "x|y")
+    os.makedirs(marker_of(env))  # a .started that is a directory: os.remove raises IsADirectoryError
+    run(env, "ledger", "set", "a", "--state", "cleared")
+    first = run(env, "lane_watch", "--once")
+    assert first.returncode == 0, first.stderr
+    assert "lane-b" in sessions(env), "the other lanes are still handled in that pass"
+    assert "could not remove its .started marker" in first.stderr
+    w = watcher()
+    w.stage()
+    w.stage()
+    assert capsys.readouterr().err.count("could not remove its .started marker") == 1, "told once per lane"
