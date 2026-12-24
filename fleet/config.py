@@ -287,11 +287,18 @@ def lane_models(models, p):
     return out
 
 
+def lane_bin():
+    """Commands that replace a tool in lane sessions only; install.sh fills it."""
+    return os.path.expanduser("~/.local/share/fleet/lane-bin")
+
+
 def lane_path(cfg, base=None):
-    """The PATH a lane session gets: lanes.path first, then this process's PATH, each folder once."""
+    """The PATH a lane session gets: the lane bin folder (its gh is fleet-gh), lanes.path, then this process's PATH, each
+    folder once."""
     base = os.environ.get("PATH", "") if base is None else base
+    guarded = [lane_bin()] if os.path.exists(os.path.join(lane_bin(), "gh")) else []
     out = []
-    for d in cfg["lanes"]["path"] + base.split(":"):
+    for d in guarded + cfg["lanes"]["path"] + base.split(":"):
         if d and d not in out:
             out.append(d)
     return ":".join(out)

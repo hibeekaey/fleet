@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 
 import pytest
 from conftest import SRC, run
@@ -40,20 +41,20 @@ def test_lane_path_from_the_file_wins_and_is_checked(env, tmp_path):
 def test_a_lane_session_gets_lanes_path_first(env, tmp_path):
     tools = tmp_path / "shims"
     tools.mkdir()
-    (tools / "fleet-test-tool").write_text("#!/bin/sh\necho found\n")
-    (tools / "fleet-test-tool").chmod(0o755)
+    seen = tmp_path / "seen"
+    cfg = open(env["FLEET_CONFIG"]).read().replace("sleep 600", 'printf %%s "$PATH" > %s; sleep 600' % seen)
+    open(env["FLEET_CONFIG"], "w").write(cfg.replace('command = "', 'command = """').replace(' lane"', ' lane"""'))
     cfg_with(env, 'path = ["%s"]\n' % tools)
     run(env, "ledger", "request", "r", "--name", "R", "--words", "w")
     run(env, "ledger", "place", "a", "--name", "A", "--request", "r", "--item", "x|y")
     c = config.load()
     w = lane_watch.Watcher(c, lane_watch.open_store(c))
     w.stage()
-    out = subprocess.run(
-        ["tmux", "-L", env["_sock"], "show-environment", "-t", "lane-a", "PATH"], capture_output=True, text=True
-    ).stdout
-    assert out.startswith("PATH=%s:" % tools), out
-    r = subprocess.run(["sh", "-c", "PATH=%s command -v fleet-test-tool" % out.strip()[5:]], capture_output=True)
-    assert r.returncode == 0, "a tool in lanes.path resolves in the lane session"
+    for _ in range(50):
+        if seen.exists() and seen.read_text():
+            break
+        time.sleep(0.1)
+    assert seen.read_text().split(":")[0] == str(tools), "what the lane's own process got, not what tmux shows"
 
 
 def test_restarting_the_watcher_never_ends_lane_sessions():
