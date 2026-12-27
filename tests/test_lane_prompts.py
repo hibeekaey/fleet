@@ -57,14 +57,19 @@ def test_guard_refuses_dialogs_in_a_lane_only(tmp_path):
     assert guard("{not json", "--home", str(home)).returncode == 0, "a broken event never blocks"
 
 
+def close_stderr():
+    os.close(2)
+
+
 @pytest.mark.parametrize(
     "before",
     [
         None,
         lambda: signal.signal(signal.SIGALRM, signal.SIG_IGN),
         lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM]),
+        close_stderr,
     ],
-    ids=["plain", "alarm ignored", "alarm blocked"],
+    ids=["plain", "alarm ignored", "alarm blocked", "stderr closed"],
 )
 def test_guard_refuses_a_command_it_cannot_check_before_the_hook_limit(tmp_path, before):
     """Claude Code lets a call through when its hook times out, so the guard must answer first."""
@@ -74,7 +79,7 @@ def test_guard_refuses_a_command_it_cannot_check_before_the_hook_limit(tmp_path,
     start = time.monotonic()
     r = guard(event, "--home", str(tmp_path / "lanes"), before=before)
     assert (r.returncode, time.monotonic() - start < HOOK_TIMEOUT) == (2, True)
-    assert "could not be checked" in r.stderr and "blue" in r.stderr
+    assert ("could not be checked" in r.stderr and "blue" in r.stderr) != (before is close_stderr)
 
 
 def test_guard_reads_lanes_home_from_the_config_and_fails_open(env, tmp_path):

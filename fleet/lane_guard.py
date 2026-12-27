@@ -19,7 +19,9 @@ import json
 import os
 import signal
 import sys
+import time
 
+STARTED = time.monotonic()
 TOOLS = ("AskUserQuestion", "EnterPlanMode")  # ExitPlanMode passes: a lane already in plan mode must get out
 SHELL_TOOLS = ("Bash", "Monitor")  # their command's output lands in the session
 
@@ -51,15 +53,20 @@ SLOW_REFUSAL = (
 
 
 def refuse_when_slow(slug):
-    """Ends this process with a refusal once TIME_LIMIT has passed, whatever signal settings it was started with."""
+    """Ends this process with a refusal TIME_LIMIT seconds after it started, whatever signal settings it was started
+    with and even when the message cannot be written."""
+    text = (SLOW_REFUSAL.format(limit=TIME_LIMIT, slug=slug) + "\n").encode(errors="backslashreplace")
 
     def stop(*_):
-        os.write(2, (SLOW_REFUSAL.format(limit=TIME_LIMIT, slug=slug) + "\n").encode())
-        os._exit(2)
+        try:
+            os.set_blocking(2, False)
+            os.write(2, text)
+        finally:
+            os._exit(2)
 
     signal.signal(signal.SIGALRM, stop)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
-    signal.alarm(TIME_LIMIT)
+    signal.setitimer(signal.ITIMER_REAL, max(1, TIME_LIMIT - (time.monotonic() - STARTED)))
 
 
 def lane_of(cwd, home):
@@ -98,7 +105,7 @@ def main(argv=None):
                 from .env_guard import refusals
 
                 why = refusals(command)
-                signal.alarm(0)
+                signal.setitimer(signal.ITIMER_REAL, 0)
     except (Exception, SystemExit) as e:  # a broken guard must never block a session
         print("fleet-lane-guard: %r" % (e,), file=sys.stderr)
         return 0
