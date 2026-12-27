@@ -9,11 +9,15 @@ App Hosting resource dump, doppler secrets, printenv; see env_guard) is refused 
 `fleet-env-names`, which prints names only, or into a file or variable. Any other session, and any input or config it
 cannot read, passes (exit 0).
 
+When a hook runs past its own time limit Claude Code lets the call through unchecked, so a lane's shell command that
+cannot be checked within TIME_LIMIT seconds, below that limit, is refused.
+
 --home DIR overrides lanes.home from the fleet config."""
 
 import argparse
 import json
 import os
+import signal
 import sys
 
 TOOLS = ("AskUserQuestion", "EnterPlanMode")  # ExitPlanMode passes: a lane already in plan mode must get out
@@ -35,6 +39,27 @@ PRINT_REFUSAL = (
     'output (`X="$(doppler secrets get NAME --plain)"` used by a script, `> file` in the lane folder, `>/dev/null` '
     "for doppler secrets set)."
 )
+
+
+TIME_LIMIT = 7  # seconds; claude_hook_setup gives the hook 10
+
+SLOW_REFUSAL = (
+    "Blocked: this command could not be checked within {limit} seconds, so it may print environment or secret values "
+    "into lane {slug}'s session. Nothing ran. Try it once more in case the machine was busy; if it is refused again, "
+    "make it shorter or put the steps in a script file and run that."
+)
+
+
+def refuse_when_slow(slug):
+    """Ends this process with a refusal once TIME_LIMIT has passed, whatever signal settings it was started with."""
+
+    def stop(*_):
+        os.write(2, (SLOW_REFUSAL.format(limit=TIME_LIMIT, slug=slug) + "\n").encode())
+        os._exit(2)
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+    signal.alarm(TIME_LIMIT)
 
 
 def lane_of(cwd, home):
@@ -69,9 +94,11 @@ def main(argv=None):
         if slug and tool in SHELL_TOOLS:
             command = (event.get("tool_input") or {}).get("command")
             if isinstance(command, str):
+                refuse_when_slow(slug)
                 from .env_guard import refusals
 
                 why = refusals(command)
+                signal.alarm(0)
     except (Exception, SystemExit) as e:  # a broken guard must never block a session
         print("fleet-lane-guard: %r" % (e,), file=sys.stderr)
         return 0

@@ -2,12 +2,16 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
 
+import pytest
 from conftest import SRC, run
+
+from fleet.claude_hook_setup import HOOK_TIMEOUT
 
 ASK = (
     "  Do you prefer tea or coffee?\n  ❯ 1. Tea\n    2. Coffee\n    3. Type something else\n"
@@ -26,13 +30,14 @@ IDLE = (
 )
 
 
-def guard(event, *args, env=None):
+def guard(event, *args, env=None, before=None):
     return subprocess.run(
         [sys.executable, "-m", "fleet.lane_guard", *args],
         input=event if isinstance(event, str) else json.dumps(event),
         capture_output=True,
         text=True,
         env=env or dict(os.environ, PYTHONPATH=SRC),
+        preexec_fn=before,
     )
 
 
@@ -50,6 +55,26 @@ def test_guard_refuses_dialogs_in_a_lane_only(tmp_path):
         == 0
     )
     assert guard("{not json", "--home", str(home)).returncode == 0, "a broken event never blocks"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        None,
+        lambda: signal.signal(signal.SIGALRM, signal.SIG_IGN),
+        lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM]),
+    ],
+    ids=["plain", "alarm ignored", "alarm blocked"],
+)
+def test_guard_refuses_a_command_it_cannot_check_before_the_hook_limit(tmp_path, before):
+    """Claude Code lets a call through when its hook times out, so the guard must answer first."""
+    (tmp_path / "lanes" / "blue").mkdir(parents=True)
+    command = "(" * 60000 + "true" + ")" * 60000
+    event = {"cwd": str(tmp_path / "lanes" / "blue"), "tool_name": "Bash", "tool_input": {"command": command}}
+    start = time.monotonic()
+    r = guard(event, "--home", str(tmp_path / "lanes"), before=before)
+    assert (r.returncode, time.monotonic() - start < HOOK_TIMEOUT) == (2, True)
+    assert "could not be checked" in r.stderr and "blue" in r.stderr
 
 
 def test_guard_reads_lanes_home_from_the_config_and_fails_open(env, tmp_path):

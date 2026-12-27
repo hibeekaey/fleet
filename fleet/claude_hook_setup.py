@@ -10,6 +10,7 @@ import json
 import os
 import sys
 
+HOOK_TIMEOUT = 10  # seconds; past it Claude Code lets the call through, so lane_guard.TIME_LIMIT stays below it
 HOOKS = {
     "coord": {"events": ("SessionStart", "UserPromptSubmit"), "tag": "fleet-coord-hook", "matcher": None},
     "guard": {
@@ -38,7 +39,7 @@ def apply(cfg, command, add, hook="coord"):
             else:
                 kept.append(grp)
         if add:
-            grp = {"hooks": [{"type": "command", "command": command, "timeout": 10}]}
+            grp = {"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]}
             if spec["matcher"]:
                 grp = {"matcher": spec["matcher"], **grp}
             kept.append(grp)
