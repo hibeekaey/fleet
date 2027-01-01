@@ -22,6 +22,8 @@ elif a[:2] == ["pr", "checks"]:
 elif a[0] == "api" and "actions/runs" in a[-1]:
     if d["runs"] is None: sys.exit("HTTP 502")
     print(json.dumps([{"workflow_runs": d["runs"]}]))
+elif a[:2] == ["alias", "list"]:
+    print("land: pr merge --squash\\nmine: pr list --author @me")
 elif a[0] == "api" and a[-1].endswith("actions/workflows"):
     print(json.dumps({"total_count": d.get("workflows", 1)}))
 else:
@@ -100,6 +102,36 @@ def test_a_head_that_moved_and_a_merge_through_the_api_are_refused(gh):
         assert "RAN" not in gh(OK, command).stdout
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+        "api --method=DELETE /repos/o/r/git/refs/heads/master",
+        "api repos/o/r/git/refs/heads/main -F force=true -f sha=x",
+        "api -XPATCH https://api.github.com/repos/o/r/git/refs/heads%2Fmain --input body.json",
+        "api -X PATCH repos/o/r//git/refs/x/../heads/main",
+        "api -X PATCH 'repos/{owner}/{repo}/git/refs/heads/{branch}' -f sha=x",
+        "api repos/o/r/git/refs -f ref=refs/heads/main -f sha=x",
+        "api repos/o/r/git/refs --input body.json",
+        "api -X PUT repos/o/r/contents/a.txt -f message=m -f content=x",
+        "api -X PUT repos/o/r/contents/a.txt -f message=m -f branch=main",
+        "api -X PUT repos/o/r/contents/a.txt -F branch=@name",
+        "api -iX DELETE 'repos/o/r/contents/a.txt?branch=refs/heads/main' -f sha=x",
+        "api repos/o/r/branches/main/rename -f new_name=old",
+        "api repos/o/r/branches/x/rename -f new_name=main",
+        "api repos/o/r/merge-upstream -f branch=main",
+        "api graphql -f query='mutation { updateRef(input: {}) { clientMutationId } }'",
+        "api graphql -f query='mutation { createCommitOnBranch(input: {}) { clientMutationId } }'",
+        "repo sync o/r",
+        "land 7",
+    ],
+)
+def test_a_write_to_main_that_is_no_gated_merge_is_refused(gh, command):
+    r = gh(OK, "gh " + command)
+    assert r.returncode == 1 and "RAN" not in r.stdout
+    assert "fleet: not" in r.stderr and "Traceback" not in r.stderr
+
+
 def test_everything_else_reaches_the_real_gh(gh):
     broken = dict(OK, runs=None)
     for command in (
@@ -108,6 +140,19 @@ def test_everything_else_reaches_the_real_gh(gh):
         "api repos/o/r/pulls/7/merge",
         "api repos/o/r/contents/merges",
         "pr comment 7 --body merge",
+        "api repos/o/r/git/refs/heads/main",
+        "api repos/o/r/contents/a.txt?ref=main",
+        "api -X PATCH repos/o/r/git/refs/heads/fix/main -f sha=x",
+        "api -X DELETE repos/o/r/git/refs/heads/main-2",
+        "api repos/o/r/git/refs -f ref=refs/heads/fix -f sha=x",
+        "api repos/o/r/git/refs -f ref=refs/tags/v1 -f sha=x",
+        "api -X PUT repos/o/r/contents/a.txt -f message=main -f branch=fix",
+        "api -X POST repos/o/r/actions/jobs/1/rerun",
+        "api -X POST repos/o/r/dispatches -f event_type=main",
+        "api -X PATCH repos/o/r/issues/1 -f title=main",
+        "repo sync --branch main",
+        "release create v1 --target main",
+        "mine",
     ):
         assert gh(broken, "gh " + command).stdout == "RAN %s\n" % command
     assert gh(dict(runs=[], checks=[], workflows=0), "gh pr merge 7").returncode == 0, "a repo with no workflows"
