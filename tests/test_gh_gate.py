@@ -23,7 +23,7 @@ elif a[0] == "api" and "actions/runs" in a[-1]:
     if d["runs"] is None: sys.exit("HTTP 502")
     print(json.dumps([{"workflow_runs": d["runs"]}]))
 elif a[:2] == ["alias", "list"]:
-    print("land: pr merge --squash\\nmine: pr list --author @me")
+    print("land: pr merge --squash\\nmine: pr list --author @me\\npr land: pr merge --squash\\nl2: land\\ndo: pr $1 7")
 elif a[0] == "api" and a[-1].endswith("actions/workflows"):
     print(json.dumps({"total_count": d.get("workflows", 1)}))
 else:
@@ -122,8 +122,29 @@ def test_a_head_that_moved_and_a_merge_through_the_api_are_refused(gh):
         "api repos/o/r/merge-upstream -f branch=main",
         "api graphql -f query='mutation { updateRef(input: {}) { clientMutationId } }'",
         "api graphql -f query='mutation { createCommitOnBranch(input: {}) { clientMutationId } }'",
+        "api -X PATCH repositories/123/git/refs/heads/main -f sha=x",
+        "api -X PUT repositories/123/contents/a.txt -f message=m",
+        "api -X PATCH 'repos/o/r/git/refs/heads/main#x' -f sha=x",
+        "api -X PUT 'repos/o/r/pulls/7/merge#x'",
+        "api 'repos/o/r/merges#x' -f base=main -f head=x",
+        "api -X PATCH HTTPS://API.github.com/repos/o/r/git/refs/heads/main -f sha=x",
+        "api -X PATCH repos/:owner/:repo/git/refs/heads/:branch -f sha=x",
+        "api -X PUT repos/o/r/contents/a.txt -F branch=:branch",
+        "api -X PUT repos/o/r/contents/a.txt --input body.json -f branch=fix",
+        "api repos/o/r/git/refs --input body.json -f ref=refs/heads/fix",
+        "api https://api.github.com/graphql -f query='mutation { updateRef(input: {}) { clientMutationId } }'",
+        "api 'graphql?x=1' -f query='mutation { updateRef(input: {}) { clientMutationId } }'",
+        "api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
+        "api -X PUT repos/o/r/pulls/7/%6Derge",
+        "api -H 'X-HTTP-Method-Override: DELETE' repos/o/r/git/refs/heads/main",
+        "api --unknown x -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+        "api -X PUT repos/o/r/contents/a.txt -f branch=fix -f branch=main",
         "repo sync o/r",
         "land 7",
+        "pr land 7",
+        "pr -R o/r land 7",
+        "l2 7",
+        "do merge",
     ],
 )
 def test_a_write_to_main_that_is_no_gated_merge_is_refused(gh, command):

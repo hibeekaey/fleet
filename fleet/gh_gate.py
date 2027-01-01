@@ -34,10 +34,8 @@ API_SHORT = {"X": "method", "H": "header", "f": "field", "F": "field", "q": "jq"
 API_LONG = {"raw-field": "field", "input": "input", "cache": "cache", "hostname": "hostname"}
 API_LONG.update({name: name for name in API_SHORT.values()})
 MAIN = ("main", "master")
+MERGE_MUTATION = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
 REF_MUTATION = re.compile(r"\b(updateRefs?|createRef|deleteRef|createCommitOnBranch|mergeBranch)\b")
-COMMANDS = """agent-task alias api attestation auth browse cache co codespace completion config copilot extension gist
-    gpg-key help issue label licenses org pr preview project release repo ruleset run search secret skill ssh-key status
-    variable version workflow""".split()
 
 
 class Refuse(Exception):
@@ -46,6 +44,9 @@ class Refuse(Exception):
 
 class RefuseWrite(Refuse):
     """A write to main that is not a merge: waiting for checks does not help."""
+
+
+MERGE_BY_API = Refuse("merge with `gh pr merge`, which reads the checks first")
 
 
 def real_gh(path=None, own=None):
@@ -89,22 +90,9 @@ def parse(argv):
     return pos, flags
 
 
-def api_merge(argv):
-    """True when a `gh api` command line would merge a pull request or a branch."""
-    text = " ".join(argv)
-    if "mergePullRequest" in text or "enablePullRequestAutoMerge" in text:
-        return True
-    paths = [a.split("?")[0].rstrip("/") for a in argv]
-    put = re.search(r"(?:^|\s)(?:-[a-z]*X|--method)[\s=]*PUT(?:\s|$)", text, re.I)
-    return any(
-        re.fullmatch(r"/?repos/[^/]+/[^/]+/merges", p) or (put and "/pulls/" in p and p.endswith("/merge"))
-        for p in paths
-    )
-
-
 def parse_api(argv):
-    """(path, method, {field: value}, whether the body comes from a file) of a `gh api` command line."""
-    path, method, fields, body, rest = "", "", {}, False, list(argv)
+    """(method, [(field, value)], whether the body comes from a file) of a `gh api` command line."""
+    method, override, fields, body, rest = "", "", [], False, list(argv)
     while rest:
         a, name, value = rest.pop(0), None, None
         if a.startswith("--"):
@@ -115,69 +103,97 @@ def parse_api(argv):
                 if c in API_SHORT:
                     name, value = API_SHORT[c], a[n:].removeprefix("=") or None
                     break
-        elif not path:
-            path = a
         if name and value is None:
             value = rest.pop(0) if rest else ""
         if name == "method":
             method = value.upper()
         elif name == "field":
-            key, _, v = value.partition("=")
-            fields[key] = v
+            fields.append(tuple(value.partition("=")[::2]))
+        elif name == "header" and "method-override" in value.lower():
+            override = value.partition(":")[2].strip().upper()
         elif name == "input":
             body = True
-    return path, method or ("POST" if fields or body else "GET"), fields, body
+    return override or method or ("POST" if fields or body else "GET"), fields, body
 
 
-def main_write(argv):
-    """What a `gh api` command line would do to main, or None."""
-    path, method, fields, body = parse_api(argv)
-    if path.strip("/") == "graphql":
-        found = REF_MUTATION.search(" ".join(argv))
-        return "the mutation %s writes a branch" % found[1] if found else None
-    if method == "GET":
-        return None
-    path, _, query = re.sub(r"^https?://[^/]+/(api/v3/)?", "", path).partition("?")
-    path = posixpath.normpath("/" + urllib.parse.unquote(path).strip("/")).replace("//", "/")
-    fields = {**dict(urllib.parse.parse_qsl(query)), **fields}
-    route = re.fullmatch(r"/repos/[^/]+/[^/]+/(.+)", path, re.I)
-    if not route:
-        return None
-    route = route[1]
+def plain(address):
+    """(path, [(name, value)] of its query) as GitHub reads the address: no host, no #part, decoded, one spelling."""
+    path, _, query = address.partition("#")[0].partition("?")
+    path = urllib.parse.unquote(re.sub(r"^https?://[^/]*", "", path, flags=re.I))
+    path = posixpath.normpath("/" + path.strip("/"))
+    path = re.sub(r"^/+(api/v3/)?", "/", path, flags=re.I)
+    return re.sub(r"^/repositories/[^/]+", "/repos/x/y", path, flags=re.I), urllib.parse.parse_qsl(query, True)
 
-    def hits(branch):
-        """A branch that is main, or that the command line does not show (@file, {branch}, in the body)."""
-        branch = (branch or "").removeprefix("refs/heads/").removeprefix("heads/")
-        return branch in MAIN or not branch or branch[0] in "@{"
 
-    if re.match(r"contents(/|$)", route, re.I):
-        return (
-            "it writes a file to %s" % (fields.get("branch") or "the default branch")
-            if hits(fields.get("branch"))
-            else None
-        )
-    ref = re.fullmatch(r"git/refs/heads/(.+)", route, re.I)
-    if ref and hits(ref[1]):
-        return "it moves or deletes %s" % ref[1]
-    if re.fullmatch(r"git/refs", route, re.I) and not fields.get("ref", "").startswith("refs/tags/"):
-        return "it creates %s" % (fields.get("ref") or "a ref it does not name") if hits(fields.get("ref")) else None
-    if re.fullmatch(r"merge-upstream", route, re.I) and hits(fields.get("branch")):
-        return "it brings a fork's main up to date"
-    rename = re.fullmatch(r"branches/(.+)/rename", route, re.I)
-    if rename and (hits(rename[1]) or hits(fields.get("new_name"))):
-        return "it renames %s" % rename[1]
+def is_main(branch):
+    """Whether a branch is main, or one the command line does not show (@file, {branch}, :branch)."""
+    branch = branch.removeprefix("refs/heads/").removeprefix("heads/")
+    return branch in MAIN or not branch or branch[0] in "@{:"
+
+
+def api_refusal(argv):
+    """The Refuse a `gh api` command line earns: a merge past the checks, another write to main, or None."""
+    text = " ".join(argv)
+    if MERGE_MUTATION.search(text):
+        return MERGE_BY_API
+    if REF_MUTATION.search(text):
+        return RefuseWrite("the mutation %s writes a branch" % REF_MUTATION.search(text)[1])
+    method, fields, body = parse_api(argv)
+    # every word is read as the address, so a flag this program does not know cannot hide it
+    for path, query in map(plain, argv):
+        route = re.fullmatch(r"/repos/[^/]+/[^/]+/(.+)", path, re.I)
+        if route:
+            # with --input the fields go into the address and the file is the body: the file may name another branch
+            why = route_refusal(route[1], method, [] if body else query + fields)
+            if why:
+                return why
     return None
 
 
-def alias(gh, word):
-    """What the user's own gh command `word` stands for, or nothing."""
-    if word in COMMANDS or word.startswith("-"):
-        return ""
+def route_refusal(route, method, fields):
+    def match(pattern):
+        return re.fullmatch(pattern, route, re.I)
+
+    def to_main(name):
+        values = [v for k, v in fields if k == name]
+        return not values or any(map(is_main, values))
+
+    if match("merges") or (method == "PUT" and match("pulls/.+/merge")):
+        return MERGE_BY_API
+    if method == "GET":
+        return None
+    if match("contents(/.*)?") and to_main("branch"):
+        return RefuseWrite("it writes a file to main, or to a branch the command does not show")
+    ref = match("git/refs/(heads/.+)")
+    if ref and is_main(ref[1]):
+        return RefuseWrite("it moves or deletes %s" % ref[1])
+    if match("git/refs") and to_main("ref"):
+        return RefuseWrite("it creates main, or a ref the command does not show")
+    if match("merge-upstream") and to_main("branch"):
+        return RefuseWrite("it brings a fork's main up to date")
+    rename = match("branches/(.+)/rename")
+    if rename and (is_main(rename[1]) or to_main("new_name")):
+        return RefuseWrite("it renames a branch from or to main")
+    return None
+
+
+def hidden(gh, pos):
+    """What the user's own gh commands in these words stand for. Their names have one word or two ("pr land")."""
+    names, last, found = {}, "", []
     for line in ask(gh, "alias", "list", ok=(0, 1)).splitlines():
-        name, _, text = line.partition(":")
-        if name.strip() == word:
-            return text.strip()
-    return ""
+        if line[:1].isspace() and last:
+            names[last] += " " + line.strip()
+        elif ":" in line:
+            last, _, text = line.partition(":")
+            last = last.strip().strip("\"'")
+            names[last] = text.strip()
+    for _ in range(5):
+        text = names.get(" ".join(pos[:2])) or names.get(" ".join(pos[:1]))
+        if not text:
+            break
+        found.append(text)
+        pos = text.strip("\"'").split()
+    return " | ".join(found)
 
 
 def ask(gh, *args, ok=(0,)):
@@ -223,16 +239,13 @@ def not_passed(gh, repo, number, head):
 
 def gate(gh, argv):
     """The arguments to run gh with. Raises Refuse when this would merge a PR whose checks have not all passed."""
-    if argv[:1] == ["api"]:
-        if api_merge(argv):
-            raise Refuse("merge with `gh pr merge`, which reads the checks first")
-        what = main_write(argv[1:])
-        if what:
-            raise RefuseWrite(what)
-    hidden = alias(gh, argv[0]) if argv else ""
-    if re.search(r"\b(merge|api|sync)\b", hidden):
-        raise Refuse("the alias `%s` hides `%s`: write the command out" % (argv[0], hidden))
+    why = api_refusal(argv[1:]) if argv[:1] == ["api"] else None
+    if why:
+        raise why
     pos, flags = parse(argv)
+    alias = hidden(gh, pos)
+    if alias and re.search(r"\b(merge|api|sync)\b", " ".join([alias, *argv])):
+        raise Refuse("the alias `%s` hides `%s`: write the command out" % (" ".join(pos[:2]), alias))
     if pos[:2] == ["repo", "sync"] and len(pos) > 2 and not {"--help", "-h"} & set(flags):
         raise RefuseWrite("it brings a fork's branch up to date on GitHub")
     if pos[:2] != ["pr", "merge"] or {"--help", "-h", "--disable-auto"} & set(flags):
