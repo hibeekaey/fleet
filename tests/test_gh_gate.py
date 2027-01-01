@@ -82,6 +82,9 @@ def test_a_merge_is_refused(gh, state, why):
     for command in (
         "gh pr merge 7 -R o/r --squash --admin",
         "gh pr -Ro/r merge --auto -sd 7 && echo merged",
+        "gh -R o/r pr merge 7",
+        "gh --squash pr merge 7",
+        "gh --unknown x pr merge 7",
         "gh pr merge --disable-auto=false --squash -- 7",
     ):
         r = gh(state, command)
@@ -139,6 +142,12 @@ def test_a_head_that_moved_and_a_merge_through_the_api_are_refused(gh):
         "api -H 'X-HTTP-Method-Override: DELETE' repos/o/r/git/refs/heads/main",
         "api --unknown x -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
         "api -X PUT repos/o/r/contents/a.txt -f branch=fix -f branch=main",
+        "-X PATCH api repos/o/r/git/refs/heads/main -f sha=x",
+        "-XPUT api repos/o/r/pulls/7/merge",
+        "--jq .ref api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+        "-f sha=x api -X PATCH repos/o/r/git/refs/heads/main",
+        "--unknown x land 7",
+        "--unknown x repo sync o/r",
         "repo sync o/r",
         "land 7",
         "pr land 7",
@@ -174,6 +183,9 @@ def test_everything_else_reaches_the_real_gh(gh):
         "repo sync --branch main",
         "release create v1 --target main",
         "mine",
+        "--version",
+        "--jq .ref api repos/o/r/git/refs/heads/main",
+        "-R o/r pr view 8 --web",
     ):
         assert gh(broken, "gh " + command).stdout == "RAN %s\n" % command
     assert gh(dict(runs=[], checks=[], workflows=0), "gh pr merge 7").returncode == 0, "a repo with no workflows"

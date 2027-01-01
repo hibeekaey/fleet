@@ -239,13 +239,21 @@ def not_passed(gh, repo, number, head):
 
 def gate(gh, argv):
     """The arguments to run gh with. Raises Refuse when this would merge a PR whose checks have not all passed."""
-    why = api_refusal(argv[1:]) if argv[:1] == ["api"] else None
-    if why:
-        raise why
+    # gh also takes flags before the command, so then every word may be where the command starts
+    early = argv[:1] != [] and argv[0].startswith("-")
+    if "api" in (argv if early else argv[:1]):
+        at = argv.index("api")
+        why = api_refusal(argv[:at] + argv[at + 1 :])
+        if why:
+            raise why
     pos, flags = parse(argv)
-    alias = hidden(gh, pos)
-    if alias and re.search(r"\b(merge|api|sync)\b", " ".join([alias, *argv])):
-        raise Refuse("the alias `%s` hides `%s`: write the command out" % (" ".join(pos[:2]), alias))
+    for start in range(len(pos) if early else 1):
+        alias = hidden(gh, pos[start:])
+        if alias and re.search(r"\b(merge|api|sync)\b", " ".join([alias, *argv])):
+            raise Refuse("the alias `%s` hides `%s`: write the command out" % (pos[start], alias))
+        if pos[start : start + 2] in (["pr", "merge"], ["repo", "sync"]):
+            pos = pos[start:]
+            break
     if pos[:2] == ["repo", "sync"] and len(pos) > 2 and not {"--help", "-h"} & set(flags):
         raise RefuseWrite("it brings a fork's branch up to date on GitHub")
     if pos[:2] != ["pr", "merge"] or {"--help", "-h", "--disable-auto"} & set(flags):
