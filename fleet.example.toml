@@ -13,6 +13,7 @@ home = "~/lanes"           # one working folder per lane
 command = "claude --model opus --effort medium --permission-mode bypassPermissions"
 idle_days = 3              # a lane idle this long is cleared
 poll_seconds = 10
+keep_days = 0              # delete messages older than this many days (one not yet typed into its lane stays); 0 keeps all
 tmux_socket = ""           # empty uses the default tmux server
 host = ""                  # this machine's id in the ledger; empty uses the hostname. A lane runs only on the host it names
 # prompt = "..."           # lane start prompt; placeholders {lane_name} {lane_slug} {request_name} {request_words}

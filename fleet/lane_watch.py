@@ -84,6 +84,9 @@ MAX_FAILS = 30
 START_CHECK_S = 1.0
 START_FAILS_TOLD = 3  # failed starts in a row before the coordinators are told, once until the lane starts
 START_FAILS_GAP_S = max(5 * START_RETRY_S, 300.0)  # failures further apart than this are not in a row
+SWEEP_S, SWEEP_MAX = 3600.0, 500  # old messages are looked for this often, and this many are deleted in one pass
+MESSAGE = re.compile(r"(?:messages|lanes/[^/]+/inbox)/(\d{8}T\d{6}Z)-[^/]+\.json")
+INBOX_CHECK_S = float(os.environ.get("FLEET_INBOX_CHECK_S", "300"))
 SETTLE_S = float(os.environ.get("FLEET_LANE_SETTLE_S", "20"))
 PROMPT_QUIET_S = float(os.environ.get("FLEET_PROMPT_QUIET_S", "20"))
 ENTER_TRIES = 3  # an Enter that left the text in the input box is sent again, up to this many times in all
@@ -319,6 +322,8 @@ class Watcher:
         self.seen_path = os.path.join(self.home, ".seen.json")
         self.tried_path = os.path.join(self.home, ".starts.json")
         self.seen = set(self._load(self.seen_path, []))
+        self.mail = {}  # slug: the mail mark on the lane record this pass read
+        self.listed = {}  # slug: ((mail mark, session), time) of the last listing whose messages were all delivered
         self.pending_path = os.path.join(self.home, ".pending-enter.json")
         pend = self._load(self.pending_path, {})
         self.pending = pend if isinstance(pend, dict) else {}
@@ -335,7 +340,8 @@ class Watcher:
         self.health_path = os.path.join(self.home, ".health.json")
         h = self._load(self.health_path, {})
         self.health = h if isinstance(h, dict) else {}
-        self.containers_at = 0.0
+        self.containers_at = self.swept_at = 0.0
+        self.keep_s = float(L["keep_days"]) * 86400
         self.scopes = self.scope_check()
 
     @staticmethod
@@ -775,6 +781,8 @@ class Watcher:
         print(now(), "ended", n, "(lane cleared)", flush=True)
 
     def deliver(self, slug):
+        """Type the lane's new messages. An inbox is listed when the record's mail mark changed, and every
+        INBOX_CHECK_S in any case (a sender killed before it wrote the mark). A record with no mark is always listed."""
         n, got = "lane-" + slug, False
         if time.time() - self.tmux_time(n, "#{session_created}") < SETTLE_S:
             return False
@@ -783,7 +791,11 @@ class Watcher:
         if owed is None:
             return False
         got = owed  # an owed Enter completed a delivery: it counts as activity like any other
-        for name in self.st.list("lanes/%s/inbox/" % slug):
+        mail = self.mail.get(slug)
+        was, at = self.listed.get(slug, (None, 0.0))
+        due = not mail or was != (mail, sid) or time.time() - at >= INBOX_CHECK_S
+        began, failed = time.time(), self.errors
+        for name in self.st.list("lanes/%s/inbox/" % slug) if due else ():
             key = self.prefix + name
             if key in self.seen:
                 continue
@@ -810,6 +822,8 @@ class Watcher:
                 break
             self.pending.pop(slug)
             atomic_json(self.pending_path, self.pending)
+        if due and self.errors == failed:  # a failed delivery lists again on the next pass
+            self.listed[slug] = ((mail, sid), began)
         if got:
             update(
                 self.st, "lanes/%s.json" % slug, lambda c: dict(c, last_active=max(now(), c.get("last_active") or ""))
@@ -827,7 +841,7 @@ class Watcher:
 
     def check_host(self):
         """The host checks: memory pressure, then old containers. Never fails the pass; a failed report is retried."""
-        for f in (self.check_pressure, self.check_containers):
+        for f in (self.check_pressure, self.check_containers, self.sweep):
             try:
                 f()
             except Exception as e:
@@ -933,6 +947,26 @@ class Watcher:
             out.append((f[0], f[1], created, f[3], f[4]))
         return out
 
+    def sweep(self):
+        """Delete messages older than keep_days. One its lane has not been given stays, and so does every other object."""
+        if not self.keep_s or time.time() - self.swept_at < SWEEP_S:
+            return
+        self.swept_at = time.time()
+        edge, old = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - self.keep_s)), []
+        for name in self.st.list("messages/") + self.st.list("lanes/", children=False):
+            m = MESSAGE.fullmatch(name)
+            if m and m.group(1) < edge and (name.startswith("messages/") or self.prefix + name in self.seen):
+                old.append(name)
+        if not old:
+            return
+        if len(old) > SWEEP_MAX:
+            self.swept_at = 0.0  # the rest on the next passes
+        old = old[:SWEEP_MAX]
+        self.st.delete(old)
+        self.seen -= {self.prefix + n for n in old}
+        atomic_json(self.seen_path, sorted(self.seen))
+        print(now(), "deleted", len(old), "messages older than", edge, flush=True)
+
     def check_containers(self):
         """Running containers older than container_hours that no live lane owns: one message per new container."""
         if not self.container_s or time.time() - self.containers_at < CONTAINER_CHECK_S:
@@ -1037,6 +1071,7 @@ class Watcher:
                     self.errors += 1
                     continue
                 self.mark_started(slug)
+                self.mail[slug] = lane.get("mail")
                 got = self.deliver(slug)
                 act = self.tmux_time(n, "#{session_activity}")
                 if got:  # the delivery wrote last_active; the clock comes from that fresh record, not the snapshot

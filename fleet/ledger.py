@@ -104,6 +104,13 @@ def awaits_progress(items):
     return any(i.get("status") not in ("done", "blocked") for i in items)
 
 
+def post(st, slug, w, text):
+    """Write the message, then mark the lane record: its watcher lists an inbox only when that mark changed."""
+    s = stamp()
+    st.write("lanes/%s/inbox/%s-%s.json" % (slug, s, w), {"at": now(), "from": w, "text": text}, 0)
+    update(st, "lanes/%s.json" % slug, lambda c: dict(c, mail=s))
+
+
 def stamp():
     """A time-ordered, unique object name stem: two writes in one second never collide and sort in order."""
     t = time.time()
@@ -250,7 +257,7 @@ def run(g, st):
                     rq.get("name", r),
                     rq.get("words", ""),
                 )
-            st.write("lanes/%s/inbox/%s-%s.json" % (g.lane, stamp(), w), {"at": now(), "from": w, "text": text}, 0)
+            post(st, g.lane, w, text)
             sent = {i["title"] for i in added}
 
             def unmark(c):
@@ -270,7 +277,7 @@ def run(g, st):
             is None
         ):
             sys.exit("fleet-ledger: no lane %s" % g.lane)
-        st.write("lanes/%s/inbox/%s-%s.json" % (g.lane, stamp(), w), {"at": now(), "from": w, "text": g.text}, 0)
+        post(st, g.lane, w, g.text)
     elif g.c == "set":
         if not g.state and g.host is None:
             sys.exit("fleet-ledger: set needs --state, --host or both")
