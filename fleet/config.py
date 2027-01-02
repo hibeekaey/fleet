@@ -37,6 +37,7 @@ DEFAULTS = {
         "command": "claude --model opus --effort medium --permission-mode bypassPermissions",
         "idle_days": 3.0,
         "poll_seconds": 10.0,
+        "keep_days": 0.0,  # messages older than this are deleted once an hour; 0 keeps them all
         "tmux_socket": "",
         "prompt": DEFAULT_PROMPT,
         "host": "",

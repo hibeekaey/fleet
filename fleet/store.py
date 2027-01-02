@@ -30,8 +30,8 @@ class ReadOnly:
     def read(self, name):
         return self._read(name)
 
-    def list(self, prefix, children=True):
-        return self._list(prefix, children)
+    def list(self, prefix, children=True, after=""):
+        return self._list(prefix, children, after)
 
 
 class GCS:
@@ -60,8 +60,20 @@ class GCS:
         except self._gx.PreconditionFailed:
             raise Conflict(name) from None
 
-    def list(self, prefix, children=True):
-        it = self.b.list_blobs(prefix=self.prefix + prefix, delimiter="/" if children else None)
+    def delete(self, names):
+        for name in names:
+            try:
+                self.b.blob(self.prefix + name).delete()
+            except self._gx.NotFound:
+                pass
+
+    def list(self, prefix, children=True, after=""):
+        """Names under prefix, from `after` on. Every 1,000 names are one paid call, so a poll names where to start."""
+        it = self.b.list_blobs(
+            prefix=self.prefix + prefix,
+            delimiter="/" if children else None,
+            start_offset=self.prefix + after if after else None,
+        )
         return sorted(bl.name[len(self.prefix) :] for bl in it)
 
 
@@ -139,7 +151,14 @@ class Local:
                 f.write(data)
             os.replace(tmp, p)
 
-    def list(self, prefix, children=True):
+    def delete(self, names):
+        for name in names:
+            try:
+                os.unlink(self._p(name))
+            except FileNotFoundError:
+                pass
+
+    def list(self, prefix, children=True, after=""):
         try:
             fd = self._open(prefix.rstrip("/"), directory=True)
         except (FileNotFoundError, NotADirectoryError):
@@ -163,7 +182,7 @@ class Local:
                     ]
         finally:
             os.close(fd)
-        return sorted(out)
+        return sorted(n for n in out if n >= after)
 
 
 def open_store(cfg, credentials=None, readonly=False):

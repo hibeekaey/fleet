@@ -16,6 +16,7 @@ The state file (default: coord-watch.json in the state folder) records what was 
 not repeat events; an event is recorded right after it is printed. One run per state file at a time."""
 
 import argparse
+import datetime
 import fcntl
 import hashlib
 import json
@@ -55,11 +56,20 @@ def save_state(path, s):
     os.replace(tmp, path)
 
 
+def since(msgs):
+    """Where a look starts: a day before the newest message already printed, so one written late is still found."""
+    days = sorted(m[:8] for m in msgs if re.match(r"\d{8}T", m))
+    if not days:
+        return ""
+    newest = datetime.datetime.strptime(days[-1], "%Y%m%d") - datetime.timedelta(days=1)
+    return "messages/" + newest.strftime("%Y%m%d")
+
+
 def scan(st, S, stall_s, say, save=lambda: None, t=None):
     """Each event is printed, then recorded in S and saved, so a kill in between repeats it rather than losing it."""
     t = time.time() if t is None else t
     seen = {x.rsplit("/", 1)[-1] for x in S["msgs"]}  # older state files hold full object names
-    for name in st.list("messages/"):
+    for name in st.list("messages/", after=since(seen)):
         base = name.rsplit("/", 1)[-1]
         if not base.endswith("-lane.json") or base in seen:
             continue
